@@ -43,6 +43,8 @@ defmodule Bloccs.Discovery do
     @registry
     |> Registry.select([{{:"$1", :"$2", :"$3"}, [], [{{:"$1", :"$2", :"$3"}}]}])
     |> Enum.map(&to_entry/1)
+  rescue
+    ArgumentError -> []
   end
 
   @doc "Look up a single running network by id."
@@ -52,6 +54,8 @@ defmodule Bloccs.Discovery do
       [{pid, meta}] -> {:ok, to_entry({network_id, pid, meta})}
       [] -> :error
     end
+  rescue
+    ArgumentError -> :error
   end
 
   defp to_entry({network_id, pid, meta}) do

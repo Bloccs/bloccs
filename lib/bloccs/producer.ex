@@ -43,16 +43,17 @@ defmodule Bloccs.Producer do
   `:metadata` (the runtime uses `:bloccs_attempt` for retries).
 
   Returns `:ok`, `:no_producer` (name not registered), or `{:error, :timeout}`
-  (waited past `:push_timeout`).
+  (waited past `:push_timeout`). A full waiting queue returns `{:error, :overloaded}`.
   """
-  @spec push(atom(), term(), map()) :: :ok | :no_producer | {:error, :timeout}
+  @spec push(atom(), term(), map(), timeout()) ::
+          :ok | :no_producer | {:error, :timeout | :overloaded}
   def push(name, payload, meta \\ %{}, timeout \\ :infinity) do
     timeout = min(timeout, push_timeout())
 
     deadline =
       if timeout == :infinity, do: timeout, else: System.monotonic_time(:millisecond) + timeout
 
-    case Registry.lookup(@registry, name) do
+    case lookup(name) do
       [{pid, _}] ->
         try do
           GenStage.call(pid, {:push, payload, meta, deadline}, timeout)
@@ -78,7 +79,7 @@ defmodule Bloccs.Producer do
   """
   @spec push_after(atom(), term(), map(), non_neg_integer()) :: :ok | :no_producer | :overloaded
   def push_after(name, payload, meta, delay_ms) do
-    case Registry.lookup(@registry, name) do
+    case lookup(name) do
       [{_pid, _}] ->
         case Task.Supervisor.start_child(Bloccs.RetrySupervisor, fn ->
                Process.sleep(delay_ms)
@@ -106,7 +107,7 @@ defmodule Bloccs.Producer do
           true
       end
 
-    case if(owner_ok, do: Registry.lookup(@registry, name), else: []) do
+    case if(owner_ok, do: lookup(name), else: []) do
       [{pid, _}] ->
         send(pid, {:enqueue, payload, meta})
         :ok
@@ -173,7 +174,7 @@ defmodule Bloccs.Producer do
   """
   @spec stats(atom()) :: {:ok, stats()} | :no_producer | {:error, :timeout}
   def stats(name) do
-    case Registry.lookup(@registry, name) do
+    case lookup(name) do
       [{pid, _}] ->
         try do
           {:ok, GenStage.call(pid, :bloccs_stats, 5_000)}
@@ -391,6 +392,13 @@ defmodule Bloccs.Producer do
 
         take(rest, demand - 1, [msg | acc])
     end
+  end
+
+  # Shutdown can remove the registry between an admission attempt and lookup.
+  defp lookup(name) do
+    Registry.lookup(@registry, name)
+  rescue
+    ArgumentError -> []
   end
 
   defp push_timeout, do: Application.get_env(:bloccs, :push_timeout, :infinity)

@@ -76,12 +76,12 @@ defmodule Bloccs.Router do
   event before being collected.
   """
   @spec dispatch(atom(), atom(), atom(), term()) ::
-          :ok | {:error, [{endpoint(), :no_producer | {:error, :timeout}}]}
+          :ok | {:error, [{endpoint(), :no_producer | {:error, :timeout | :overloaded}}]}
   def dispatch(network_id, from_node, from_port, payload),
     do: dispatch(network_id, from_node, from_port, payload, Bloccs.Lineage.child(nil))
 
   @spec dispatch(atom(), atom(), atom(), term(), Bloccs.Lineage.ctx()) ::
-          :ok | {:error, [{endpoint(), :no_producer | {:error, :timeout}}]}
+          :ok | {:error, [{endpoint(), :no_producer | {:error, :timeout | :overloaded}}]}
   def dispatch(network_id, from_node, from_port, payload, ctx, timeout \\ :infinity) do
     case :persistent_term.get(edges_key(network_id), :missing) do
       :missing ->
