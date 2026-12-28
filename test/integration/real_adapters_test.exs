@@ -107,7 +107,7 @@ defmodule Bloccs.Integration.RealAdaptersTest do
     cap = Bloccs.Effects.HTTP.Req.new(%{allow: ["enrichment.local"], methods: ["GET"]})
 
     assert_raise Bloccs.Effects.Denied, ~r/allowlist/, fn ->
-      Bloccs.Effects.HTTP.get(cap, "https://evil.example.com/")
+      Bloccs.Effects.HTTP.Req.get(cap, "https://evil.example.com/")
     end
   end
 end

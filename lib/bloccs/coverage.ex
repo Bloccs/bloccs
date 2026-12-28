@@ -53,7 +53,7 @@ defmodule Bloccs.Coverage do
 
     %{
       obligations: all,
-      reached: reached,
+      reached: Enum.filter(all, &MapSet.member?(reached_set, &1)),
       unreached: unreached
     }
   end

@@ -26,13 +26,14 @@ defmodule Bloccs.Discovery do
   so the registration is owned by (and cleaned up with) the supervisor process.
   Idempotent for the calling process.
   """
-  @spec register(atom(), module()) :: :ok
+  @spec register(atom(), module()) :: :ok | {:error, term()}
   def register(network_id, supervisor_module) do
     meta = %{supervisor: supervisor_module, started_at: System.monotonic_time(:millisecond)}
 
     case Registry.register(@registry, network_id, meta) do
       {:ok, _} -> :ok
-      {:error, {:already_registered, _}} -> :ok
+      {:error, {:already_registered, pid}} when pid == self() -> :ok
+      {:error, reason} -> {:error, reason}
     end
   end
 

@@ -28,8 +28,6 @@ defmodule Bloccs.Router do
   @type endpoint :: {atom(), atom()}
   @type edges :: [{endpoint(), [endpoint()]}]
 
-  defstruct networks: %{}
-
   @doc "Start the router. Singleton, name-registered."
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -190,7 +188,12 @@ defmodule Bloccs.Router do
 
   @doc "Look up a sink. Returns `{:ok, pid}` or `:error`."
   def sink_lookup(network_id, node_id, port) do
-    GenServer.call(__MODULE__, {:sink_lookup, network_id, node_id, port})
+    case :ets.lookup(__MODULE__, {network_id, node_id, port}) do
+      [{_, pid}] -> {:ok, pid}
+      [] -> :error
+    end
+  rescue
+    ArgumentError -> :error
   end
 
   @doc """
@@ -209,7 +212,10 @@ defmodule Bloccs.Router do
   # ---------------- GenServer impl ----------------
 
   @impl true
-  def init(_opts), do: {:ok, %{}}
+  def init(_opts) do
+    :ets.new(__MODULE__, [:named_table, :protected, read_concurrency: true])
+    {:ok, %{}}
+  end
 
   @impl true
   def handle_call({:register, network_id, edges}, _from, state) do
@@ -227,28 +233,22 @@ defmodule Bloccs.Router do
   end
 
   def handle_call({:register_sink, network_id, node, port, pid}, _from, state) do
-    Process.monitor(pid)
-    {:reply, :ok, Map.put(state, {:sink, network_id, node, port}, pid)}
-  end
-
-  def handle_call({:sink_lookup, network_id, node, port}, _from, state) do
-    case Map.fetch(state, {:sink, network_id, node, port}) do
-      {:ok, pid} -> {:reply, {:ok, pid}, state}
-      :error -> {:reply, :error, state}
-    end
+    key = {network_id, node, port}
+    if old = state[key], do: Process.demonitor(old, [:flush])
+    :ets.insert(__MODULE__, {key, pid})
+    {:reply, :ok, Map.put(state, key, Process.monitor(pid))}
   end
 
   @impl true
-  def handle_info({:DOWN, _ref, :process, pid, _reason}, state) do
-    state =
-      state
-      |> Enum.reject(fn
-        {{:sink, _, _, _}, ^pid} -> true
-        _ -> false
-      end)
-      |> Map.new()
+  def handle_info({:DOWN, ref, :process, _, _}, state) do
+    case Enum.find(state, fn {_, r} -> r == ref end) do
+      {key, _} ->
+        :ets.delete(__MODULE__, key)
+        {:noreply, Map.delete(state, key)}
 
-    {:noreply, state}
+      nil ->
+        {:noreply, state}
+    end
   end
 
   defp build_table(edges) do

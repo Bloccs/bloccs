@@ -27,6 +27,7 @@ defmodule Mix.Tasks.Bloccs.Lint do
   """
 
   use Mix.Task
+  @recursive true
 
   alias Bloccs.Lint.Transitive
 

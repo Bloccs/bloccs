@@ -49,7 +49,8 @@ defmodule Bloccs.Node.EffectLint do
     Bloccs.Effects.HTTP,
     Bloccs.Effects.DB,
     Bloccs.Effects.Time,
-    Bloccs.Effects.Random
+    Bloccs.Effects.Random,
+    Bloccs.Effects.Log
   ]
 
   # Known-pure, IO-free modules a node body may call freely.
@@ -93,7 +94,15 @@ defmodule Bloccs.Node.EffectLint do
                ])
 
   # Allowed, but read-only — mutators are listed in @deny_funs.
-  @config_modules MapSet.new([Application])
+  @config_modules MapSet.new([])
+  @pure_bifs ~w(+ - * / =:= == =/= /= < > =< >= ++ -- andalso orelse not and or xor is_atom is_binary is_bitstring is_boolean is_float is_function is_integer is_list is_map is_map_key is_number is_tuple is_pid is_port is_reference hd tl length tuple_size map_size byte_size bit_size element setelement abs min max rem div band bor bxor bnot bsl bsr bnot error raise throw iolist_size iolist_to_binary binary_part integer_to_binary binary_to_integer atom_to_binary binary_to_float float_to_binary tuple_to_list list_to_tuple list_to_binary binary_to_list trunc round floor ceil map_get phash2)a
+  @axes %{
+    Bloccs.Effects.HTTP => :http,
+    Bloccs.Effects.DB => :db,
+    Bloccs.Effects.Random => :random,
+    Bloccs.Effects.Time => :time,
+    Bloccs.Effects.Log => :log
+  }
 
   # World-touching modules, rejected with a guiding message.
   @deny_modules %{
@@ -185,13 +194,16 @@ defmodule Bloccs.Node.EffectLint do
   emits a warning when opted out; returns `:ok` otherwise.
   """
   @spec lint(Macro.Env.t(), :pure_core | :effect_shell, [Macro.t()], Lint.t() | nil) :: :ok
-  def lint(env, kind, bodies, lint) do
+  def lint(env, kind, bodies, lint), do: lint(env, kind, bodies, lint, :all)
+
+  def lint(env, kind, bodies, lint, axes) do
     enforce? = lint == nil or lint.enforce
     extra_allow = if lint, do: modules_from_strings(lint.allow), else: MapSet.new()
 
     ctx = %{
       kind: kind,
       env: env,
+      axes: axes,
       app: app_of(env.module),
       ns: namespace_of(env.module),
       allow: extra_allow
@@ -255,6 +267,9 @@ defmodule Bloccs.Node.EffectLint do
     end
   end
 
+  defp check({{:., _, [_]}, meta, args}, _) when is_list(args),
+    do: [{line(meta), "dynamic function call is not statically analyzable"}]
+
   # Imported / special-form escapes.
   defp check({name, meta, args}, _ctx)
        when is_map_key(@forbidden_locals, name) and is_list(args) do
@@ -300,6 +315,18 @@ defmodule Bloccs.Node.EffectLint do
       # guarantees, not a module-surface question.
       Map.has_key?(@deny_funs, {module, fun}) ->
         {:deny, "#{inspect(module)}.#{fun}: #{Map.fetch!(@deny_funs, {module, fun})}"}
+
+      module == :erlang and fun not in @pure_bifs ->
+        {:deny, "unapproved Erlang operation #{fun}"}
+
+      module == Function and fun == :capture ->
+        {:deny, "dynamic dispatch"}
+
+      module == Application ->
+        {:deny, "ambient configuration access is outside the facade"}
+
+      module in @facade and Map.get(ctx, :axes, :all) != :all and @axes[module] not in ctx.axes ->
+        {:deny, "effect #{@axes[module]} not declared in [effects]"}
 
       # Author's explicit opt-in wins over the module denylist.
       MapSet.member?(ctx.allow, module) ->
@@ -366,7 +393,11 @@ defmodule Bloccs.Node.EffectLint do
 
   defp app_of(module) do
     Code.ensure_loaded?(module)
-    Application.get_application(module)
+
+    Application.get_application(module) ||
+      if(Code.ensure_loaded?(Mix.Project) and Process.whereis(Mix.ProjectStack),
+        do: Mix.Project.config()[:app]
+      )
   end
 
   defp same_app?(module, %{app: app}) when not is_nil(app) and is_atom(module) do
@@ -398,7 +429,10 @@ defmodule Bloccs.Node.EffectLint do
 
   defp modules_from_strings(names) do
     names
-    |> Enum.map(&Module.concat([&1]))
+    |> Enum.map(fn
+      ":" <> name -> String.to_atom(name)
+      name -> Module.concat([name])
+    end)
     |> MapSet.new()
   end
 

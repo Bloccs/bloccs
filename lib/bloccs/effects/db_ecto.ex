@@ -221,7 +221,7 @@ defmodule Bloccs.Effects.DB.Ecto do
 
   def transaction(%__MODULE__{repo: repo} = cap, fun_or_ops) do
     repo.transaction(fn ->
-      case Bloccs.Effects.DB.run_txn(cap, fun_or_ops) do
+      case Bloccs.Effects.DB.Transaction.run_txn(cap, fun_or_ops) do
         {:ok, value} -> value
         {:error, reason} -> repo.rollback(reason)
       end

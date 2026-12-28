@@ -64,6 +64,7 @@ defmodule Bloccs.MixProject do
         "compile --no-optional-deps --warnings-as-errors",
         "compile --warnings-as-errors",
         "test",
+        "bloccs.lint",
         "dialyzer"
       ]
     ]

@@ -100,7 +100,7 @@ defmodule Bloccs.Effects.DB.Mock do
     snapshot = Agent.get(ensure_pid(), & &1)
 
     try do
-      case Bloccs.Effects.DB.run_txn(cap, fun_or_ops) do
+      case Bloccs.Effects.DB.Transaction.run_txn(cap, fun_or_ops) do
         {:ok, _} = ok -> ok
         {:error, _} = err -> restore(snapshot, err)
       end

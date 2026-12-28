@@ -110,6 +110,9 @@ defmodule Bloccs.Parser do
 
   # ---------- node cast ----------
 
+  defp cast_node(%{"ports" => v}, path) when not is_map(v),
+    do: {:error, [err(path, "[ports]", "expected a table")]}
+
   defp cast_node(map, path) do
     {fields, errors} =
       reduce_field_casts(map, path, [
@@ -227,7 +230,11 @@ defmodule Bloccs.Parser do
   defp fetch_raw(map, :observability), do: Map.get(map, "observability", :missing)
   defp fetch_raw(map, :schemas), do: Map.get(map, "schemas", :missing)
 
-  defp cast_node_meta(%{"id" => id, "version" => v, "kind" => k} = map) do
+  defp cast_node_meta(%{"reply" => r}) when not is_boolean(r),
+    do: {:error, [%Error{message: "reply must be boolean"}]}
+
+  defp cast_node_meta(%{"id" => id, "version" => v, "kind" => k} = map)
+       when is_binary(id) and is_binary(v) and is_binary(k) do
     case Node.cast_kind(k) do
       {:ok, kind} ->
         {:ok, %{id: id, version: v, kind: kind, reply: Map.get(map, "reply", false) == true}}
@@ -237,14 +244,19 @@ defmodule Bloccs.Parser do
     end
   end
 
-  defp cast_node_meta(map) do
+  defp cast_node_meta(map) when is_map(map) do
     missing =
       ["id", "version", "kind"]
       |> Enum.reject(&Map.has_key?(map, &1))
       |> Enum.map(&%Error{message: "missing required key #{&1}"})
 
-    {:error, missing}
+    if missing == [],
+      do: {:error, [%Error{message: "expected string id, version and kind"}]},
+      else: {:error, missing}
   end
+
+  defp cast_node_meta(_), do: {:error, [%Error{message: "expected a table"}]}
+  defp cast_doc(map) when not is_map(map), do: {:error, [%Error{message: "expected a table"}]}
 
   defp cast_doc(map),
     do: {:ok, %Doc{intent: Map.get(map, "intent"), owner: Map.get(map, "owner")}}
@@ -281,7 +293,7 @@ defmodule Bloccs.Parser do
 
   defp cast_port(_name, _), do: {:error, "expected a table with a schema key"}
 
-  @known_effect_axes ~w(http db time random)
+  @known_effect_axes ~w(http db time random log)
 
   # Every malformed declaration is an error, never a silent nil — [effects] is
   # a security posture, and a typo'd axis or a misshapen allowlist must not be
@@ -301,8 +313,10 @@ defmodule Bloccs.Parser do
     {time, time_errors} = cast_scalar_axis(Map.get(map, "time"), "time")
     {random, random_errors} = cast_scalar_axis(Map.get(map, "random"), "random")
 
-    case unknown_errors ++ http_errors ++ db_errors ++ time_errors ++ random_errors do
-      [] -> {:ok, %Effects{http: http, db: db, time: time, random: random}}
+    {log, log_errors} = cast_scalar_axis(map["log"], "log")
+
+    case unknown_errors ++ log_errors ++ http_errors ++ db_errors ++ time_errors ++ random_errors do
+      [] -> {:ok, %Effects{http: http, db: db, time: time, random: random, log: log}}
       errors -> {:error, errors}
     end
   end
@@ -357,6 +371,17 @@ defmodule Bloccs.Parser do
 
   defp cast_scalar_axis(v, axis),
     do: {nil, [%Error{message: "#{axis} must be a string, got #{inspect(v)}"}]}
+
+  defp cast_contract(%{"retry" => r}) when not is_map(r),
+    do: {:error, [%Error{message: "retry must be a table"}]}
+
+  defp cast_contract(%{"idempotency" => i}) when not is_map(i) or not is_map_key(i, "key"),
+    do: {:error, [%Error{message: "idempotency requires key"}]}
+
+  defp cast_contract(map)
+       when is_map(map) and not is_map_key(map, "pure_core") and
+              not is_map_key(map, "effect_shell"),
+       do: {:error, [%Error{message: "missing pure_core or effect_shell"}]}
 
   defp cast_contract(map) when is_map(map) do
     with {:ok, pure} <- cast_mfa(Map.get(map, "pure_core"), 2),
@@ -414,7 +439,7 @@ defmodule Bloccs.Parser do
 
   defp cast_delay(_), do: {:error, [%Error{message: "expected a table"}]}
 
-  defp cast_mfa(nil, _), do: {:error, [%Error{message: "missing pure_core or effect_shell"}]}
+  defp cast_mfa(nil, _), do: {:ok, nil}
 
   defp cast_mfa(ref, default_arity) when is_binary(ref) do
     case String.split(ref, "/", parts: 2) do
@@ -451,7 +476,7 @@ defmodule Bloccs.Parser do
 
   defp cast_retry(map) when is_map(map),
     do: %{
-      strategy: Map.get(map, "strategy", "none"),
+      strategy: Map.get(map, "strategy", "constant"),
       max: Map.get(map, "max", 0),
       on: Map.get(map, "on", []),
       base_ms: Map.get(map, "base_ms")
@@ -469,7 +494,7 @@ defmodule Bloccs.Parser do
      }}
   end
 
-  defp cast_observability(_), do: {:ok, %{}}
+  defp cast_observability(_), do: {:error, [%Error{message: "expected a table"}]}
 
   # `[lint]` — opt out of / loosen the capability linter.
   #   effects = "off"        → downgrade out-of-facade calls to a warning
@@ -482,13 +507,14 @@ defmodule Bloccs.Parser do
         _ -> true
       end
 
-    allow =
-      case Map.get(map, "allow", []) do
-        list when is_list(list) -> Enum.filter(list, &is_binary/1)
-        _ -> []
-      end
+    allow = Map.get(map, "allow", [])
 
-    {:ok, %Lint{enforce: enforce, allow: allow}}
+    if is_list(allow) and Enum.all?(allow, &is_binary/1) and
+         map["effects"] in [nil, true, false, "on", "off"] do
+      {:ok, %Lint{enforce: enforce, allow: allow}}
+    else
+      {:error, [%Error{message: "expected effects on/off and a list of module names"}]}
+    end
   end
 
   defp cast_lint(_),
@@ -564,8 +590,8 @@ defmodule Bloccs.Parser do
 
   defp check_network_meta(map, path) when is_map(map) do
     for key <- ["id", "version"],
-        not Map.has_key?(map, key),
-        do: %Error{file: path, section: "[network]", message: "missing required key #{key}"}
+        not is_binary(map[key]) or (key == "id" and not valid_id?(map[key])),
+        do: err(path, "[network]", "missing required key #{key} or invalid value")
   end
 
   defp check_network_meta(_, path),
@@ -575,9 +601,24 @@ defmodule Bloccs.Parser do
   # contributes namespaced leaf nodes (merged into flat_nodes), an entry in the
   # subgraph_index (exposed-port -> internal endpoint, for edge rewriting), and
   # its own internal edges (already namespaced) into sub_edges.
+  defp valid_id?(s), do: byte_size(s) <= 100 and Regex.match?(~r/\A[a-z][a-z0-9_]*\z/, s)
+
   defp cast_network_nodes(map, base_dir, network_path, visited) when is_map(map) do
-    Enum.reduce(map, {%{}, %{}, [], []}, fn {local_name, spec},
-                                            {nodes, subidx, sub_edges, errs} ->
+    {valid, invalid} = Enum.split_with(map, fn {name, _} -> valid_id?(name) end)
+
+    issues =
+      for {name, _} <- invalid,
+          do: err(network_path, "[nodes]", "invalid local identifier #{inspect(name)}")
+
+    flatten_nodes(valid, base_dir, network_path, visited, issues)
+  end
+
+  defp cast_network_nodes(_, _, path, _),
+    do: {%{}, %{}, [], [err(path, "[nodes]", "expected a table")]}
+
+  defp flatten_nodes(map, base_dir, network_path, visited, issues) do
+    Enum.reduce(map, {%{}, %{}, [], issues}, fn {local_name, spec},
+                                                {nodes, subidx, sub_edges, errs} ->
       local_id = String.to_atom(local_name)
 
       case cast_one_network_node(local_id, spec, base_dir, network_path, visited) do
@@ -954,7 +995,19 @@ defmodule Bloccs.Parser do
           max_seconds: Map.get(map, "max_seconds", 5)
         }
 
-        {sup, []}
+        if is_integer(sup.max_restarts) and sup.max_restarts >= 0 and is_integer(sup.max_seconds) and
+             sup.max_seconds > 0 do
+          {sup, []}
+        else
+          {sup,
+           [
+             err(
+               network_path,
+               "[supervision]",
+               "expected non-negative integer max_restarts and positive integer max_seconds"
+             )
+           ]}
+        end
 
       :error ->
         {%Supervision{},
@@ -968,7 +1021,8 @@ defmodule Bloccs.Parser do
     end
   end
 
-  defp cast_supervision(_, _), do: {%Supervision{}, []}
+  defp cast_supervision(_, path),
+    do: {%Supervision{}, [err(path, "[supervision]", "expected a table")]}
 
   defp cast_strategy_field(nil), do: {:ok, :one_for_one}
   defp cast_strategy_field(s), do: Supervision.cast_strategy(s)
@@ -977,7 +1031,13 @@ defmodule Bloccs.Parser do
     case Map.get(map, "concurrency", %{}) do
       conc when is_map(conc) ->
         concurrency = Enum.into(conc, %{}, fn {k, v} -> {String.to_atom(k), v} end)
-        {%{concurrency: concurrency, placement: Map.get(map, "placement")}, []}
+
+        errors =
+          for {k, v} <- conc,
+              not (is_integer(v) and v > 0),
+              do: err(network_path, "[deploy.concurrency]", "expected positive integer for #{k}")
+
+        {%{concurrency: concurrency, placement: Map.get(map, "placement")}, errors}
 
       other ->
         {%{concurrency: %{}, placement: Map.get(map, "placement")},

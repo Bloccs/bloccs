@@ -46,12 +46,13 @@ defmodule Bloccs.Runtime do
             network_id: atom(),
             local_id: atom(),
             in_port: atom(),
+            config: map(),
             schemas: Bloccs.Manifest.Schemas.t()
           }
 
     @enforce_keys [:manifest, :network_id, :local_id, :in_port]
     # `schemas`: the manifest-declared schemas this node's in-ports name.
-    defstruct [:manifest, :network_id, :local_id, :in_port, schemas: %{}]
+    defstruct [:manifest, :network_id, :local_id, :in_port, config: %{}, schemas: %{}]
   end
 
   @doc """
@@ -198,7 +199,7 @@ defmodule Bloccs.Runtime do
   # correlated `%{port => payload}` map (join) — and dispatch the emits under the
   # lineage `lineage_ctx` (a fan-in merge for batch/join).
   defp run_and_dispatch(manifest, data, cfg, lineage_ctx) do
-    ctx = Context.new(effects: Effects.bind(manifest), received_at: DateTime.utc_now())
+    ctx = Context.new(effects: %Effects.Capabilities{}, config: cfg.config, received_at: nil)
 
     case run_node(manifest, data, ctx) do
       {:emits, []} ->
@@ -234,6 +235,7 @@ defmodule Bloccs.Runtime do
     case claim(dedup, msg) do
       :duplicate ->
         # Key already reserved (in-flight) or completed: ack and skip.
+        report_error(msg, cfg, :execute, :skipped)
         emit(:skipped, %{}, cfg, msg)
         msg
 
@@ -246,8 +248,7 @@ defmodule Bloccs.Runtime do
   end
 
   defp run(%Message{data: data} = msg, %Config{manifest: manifest} = cfg, dedup) do
-    caps = Effects.bind(manifest)
-    ctx = Context.new(effects: caps, received_at: DateTime.utc_now())
+    ctx = Context.new(effects: %Effects.Capabilities{}, config: cfg.config, received_at: nil)
 
     case execute(manifest, data, ctx, manifest.contract.timeout_ms) do
       {:emits, emits} -> dispatch_emits(emits, msg, cfg, dedup)
@@ -266,6 +267,7 @@ defmodule Bloccs.Runtime do
   # it is visible without being mistaken for an idempotent `:skipped`.
   defp dispatch_emits([], msg, cfg, dedup) do
     mark_done(dedup)
+    report_error(msg, cfg, :execute, :dropped)
     emit(:dropped, %{}, cfg, msg)
     msg
   end
@@ -275,10 +277,9 @@ defmodule Bloccs.Runtime do
     # Every emit here is caused by this one input message — its children.
     ctx = Bloccs.Lineage.child(Bloccs.Lineage.of(msg.metadata))
 
-    maybe_reply(emits, msg, cfg)
-
     case dispatch_all(emits, cfg, ctx) do
       [] ->
+        maybe_reply(emits, msg, cfg)
         msg
 
       failures ->
@@ -350,7 +351,11 @@ defmodule Bloccs.Runtime do
     policy = cfg.manifest.contract.retry
     attempt = attempt(msg)
 
-    if Retry.retriable?(reason, policy, attempt) do
+    uncertain =
+      (reason == :timeout or match?({:node_crash, _}, reason)) and
+        Bloccs.Manifest.Effects.declared(cfg.manifest.effects) != []
+
+    if not uncertain and Retry.retriable?(reason, policy, attempt) do
       delay = Retry.backoff_ms(policy, attempt)
       producer = Router.producer_name(cfg.network_id, cfg.local_id, cfg.in_port)
 
@@ -380,7 +385,8 @@ defmodule Bloccs.Runtime do
     else
       # Terminal failure: release the reservation so the key can be reprocessed,
       # and surface the failure to any waiting request/response caller.
-      release(dedup)
+      if uncertain, do: mark_done(dedup), else: release(dedup)
+      reason = if uncertain, do: {:unknown_outcome, reason}, else: reason
       report_error(msg, cfg, phase, reason)
       Message.failed(msg, reason)
     end
@@ -470,12 +476,13 @@ defmodule Bloccs.Runtime do
   # No declared timeout: run inline, no Task overhead.
   defp execute(manifest, data, ctx, nil), do: run_node(manifest, data, ctx)
 
-  # Declared timeout: run pure+shell in a linked Task and bound it. The Task
+  # Declared timeout: run pure+shell in an unlinked supervised Task and bound it. The Task
   # computes the *outcome* only — router dispatch happens in the caller — so a
   # timed-out (brutally killed) Task can never emit a half-finished message.
   # `:timeout` is a transient reason (M19 retry treats it as retriable).
   defp execute(manifest, data, ctx, timeout_ms) when is_integer(timeout_ms) do
-    task = Task.async(fn -> run_node(manifest, data, ctx) end)
+    task =
+      Task.Supervisor.async_nolink(Bloccs.TaskSupervisor, fn -> run_node(manifest, data, ctx) end)
 
     case Task.yield(task, timeout_ms) || Task.shutdown(task, :brutal_kill) do
       {:ok, outcome} -> outcome
@@ -492,9 +499,28 @@ defmodule Bloccs.Runtime do
     pure = manifest.contract.pure_core
     shell = manifest.contract.effect_shell
 
-    case apply(pure.module, pure.function, [data, ctx]) do
+    result = if pure, do: apply(pure.module, pure.function, [data, ctx]), else: {:ok, data}
+
+    case result do
       {:ok, intermediate} ->
-        normalize_emits(apply(shell.module, shell.function, [intermediate, ctx]))
+        if shell do
+          bound = %{
+            ctx
+            | effects: Effects.bind(manifest),
+              received_at:
+                if(:time in Bloccs.Manifest.Effects.declared(manifest.effects),
+                  do: DateTime.utc_now()
+                )
+          }
+
+          normalize_emits(apply(shell.module, shell.function, [intermediate, bound]))
+        else
+          case Map.keys(manifest.ports_out) do
+            [port] -> {:emits, [{port, intermediate}]}
+            [] -> {:emits, []}
+            _ -> normalize_emits(intermediate)
+          end
+        end
 
       {:error, reason} ->
         {:error, reason}
@@ -504,6 +530,8 @@ defmodule Bloccs.Runtime do
   catch
     :throw, value -> {:error, {:throw, value}}
     :exit, reason -> {:error, {:node_crash, reason}}
+  after
+    Effects.clear()
   end
 
   # Normalize the effect shell's return into `{:emits, list}` | `{:error, reason}`.

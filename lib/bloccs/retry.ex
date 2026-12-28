@@ -84,6 +84,8 @@ defmodule Bloccs.Retry do
   def permanent?({:unknown_port, _}), do: true
   def permanent?({:payload_not_map, _}), do: true
   def permanent?(%Bloccs.Effects.Denied{}), do: true
+  def permanent?({tag, _}) when tag in [:bad_emit, :bad_return, :unknown_outcome], do: true
+  def permanent?({:http_status, status, _}) when status in 400..499, do: true
   def permanent?(_), do: false
 
   @doc """

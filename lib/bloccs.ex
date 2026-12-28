@@ -70,12 +70,8 @@ defmodule Bloccs do
   @spec call(network_id(), atom(), term(), keyword()) ::
           {:ok, term()} | {:error, Bloccs.EffectError.t() | term()}
   def call(network_id, in_port, payload, opts \\ []) do
-    timeout = Keyword.get(opts, :timeout, 5_000)
-
-    with {:ok, producer, trace_id, meta} <- prepare(network_id, in_port),
-         :ok <- Collector.register(network_id, trace_id, timeout),
-         :ok <- push(producer, payload, meta) do
-      Collector.await(network_id, trace_id)
+    with {:ok, id} <- submit(network_id, in_port, payload, opts, :call) do
+      Collector.await(network_id, id)
     end
   end
 
@@ -93,15 +89,37 @@ defmodule Bloccs do
   @spec cast(network_id(), atom(), term(), keyword()) ::
           {:ok, Lineage.id()} | {:error, term()}
   def cast(network_id, in_port, payload, opts \\ []) do
-    with {:ok, producer, trace_id, meta} <- prepare(network_id, in_port) do
-      if Keyword.get(opts, :send_result, false) do
-        Collector.register_async(network_id, trace_id, self(), Keyword.get(opts, :timeout, 5_000))
+    submit(network_id, in_port, payload, opts, if(opts[:send_result], do: :async, else: :none))
+  end
+
+  defp submit(network, port, payload, opts, mode) do
+    timeout = Keyword.get(opts, :timeout, 5_000)
+    start = System.monotonic_time(:millisecond)
+
+    with true <- Collector.valid_timeout?(timeout),
+         {:ok, producer, id, meta} <- prepare(network, port) do
+      case mode do
+        :call -> Collector.register(network, id, timeout)
+        :async -> Collector.register_async(network, id, self(), timeout)
+        :none -> :ok
       end
 
-      case push(producer, payload, meta) do
-        :ok -> {:ok, trace_id}
-        {:error, _} = err -> err
+      left =
+        if timeout == :infinity,
+          do: timeout,
+          else: max(0, timeout + start - System.monotonic_time(:millisecond))
+
+      case push(producer, payload, meta, left) do
+        :ok ->
+          {:ok, id}
+
+        err ->
+          if mode != :none, do: Collector.discard(network, id)
+          err
       end
+    else
+      false -> {:error, :invalid_timeout}
+      err -> err
     end
   end
 
@@ -130,8 +148,8 @@ defmodule Bloccs do
     end
   end
 
-  defp push(producer, payload, meta) do
-    case Producer.push(producer, payload, meta) do
+  defp push(producer, payload, meta, left) do
+    case Producer.push(producer, payload, meta, left) do
       :ok -> :ok
       :no_producer -> {:error, :no_producer}
       {:error, _} = err -> err

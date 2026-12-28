@@ -84,6 +84,9 @@ defmodule Bloccs.Lint.Beam do
     walk([fun_ast | args], record(anno, {:dynamic, ln(anno)}, acc))
   end
 
+  defp walk({:fun, anno, {:function, fun, arity}}, acc),
+    do: [{:local, fun, arity, ln(anno)} | acc]
+
   # `fun M:F/A` capture with literal M/F/A → a remote reference.
   defp walk(
          {:fun, anno, {:function, {:atom, _, mod}, {:atom, _, fun}, {:integer, _, arity}}},
@@ -102,16 +105,12 @@ defmodule Bloccs.Lint.Beam do
   defp walk(list, acc) when is_list(list), do: Enum.reduce(list, acc, &walk/2)
   defp walk(_leaf, acc), do: acc
 
-  # Compiler-generated calls (`map.field` access expands to an
-  # `:elixir_erl_pass.no_parens_remote` fallback; `with` / `for` synthesize
-  # dispatch) carry `generated: true` and are not author-written effects, so they
-  # are not recorded. The author's own calls keep real source locations. (Caveat:
-  # an effect injected by a *macro* into a helper is generated and thus invisible
-  # here; macro-injected effects in the node body itself are still caught by the
-  # intraprocedural pass, which runs post-expansion.)
-  defp record(anno, call, acc) do
+  # Elixir emits this specific fallback for a map field read.
+  defp record(anno, {:remote, :elixir_erl_pass, :no_parens_remote, 2, _} = call, acc) do
     if :erl_anno.generated(anno), do: acc, else: [call | acc]
   end
+
+  defp record(_anno, call, acc), do: [call | acc]
 
   # Abstract-format line annotations may be an integer, a `{line, column}`
   # tuple, or an `erl_anno` term — normalize to the integer line.
