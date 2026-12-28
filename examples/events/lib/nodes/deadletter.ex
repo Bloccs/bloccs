@@ -15,10 +15,11 @@ defmodule Events.Nodes.Deadletter do
   def execute(event, ctx) do
     {:ok, row} =
       DB.insert(ctx.effects.db, :deadletter,
-        event_id: event.id,
-        type: event.type
+        event_id: Map.fetch!(event, :id),
+        type: Map.fetch!(event, :type)
       )
 
-    {:emit, :recorded, %{id: row[:id], event_id: event.id, type: event.type}}
+    {:emit, :recorded,
+     %{id: row[:id], event_id: Map.fetch!(event, :id), type: Map.fetch!(event, :type)}}
   end
 end

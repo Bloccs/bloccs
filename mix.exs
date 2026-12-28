@@ -27,7 +27,7 @@ defmodule Bloccs.MixProject do
 
   def application do
     [
-      extra_applications: [:logger],
+      extra_applications: [:logger, :crypto],
       mod: {Bloccs.Application, []}
     ]
   end
@@ -120,6 +120,7 @@ defmodule Bloccs.MixProject do
         "guides/manifest-reference.md",
         "guides/effect-adapters.md",
         "guides/comparison.md",
+        "guides/hardening.md",
         "guides/ARCHITECTURE.md",
         "CHANGELOG.md",
         "LICENSE"

@@ -17,3 +17,6 @@ word = { schema = "WordRequest@1" }
 [contract]
 pure_core    = "Tour.Nodes.Accept.transform/2"
 effect_shell = "Tour.Nodes.Accept.execute/2"
+
+[schemas."WordRequest@1"]
+word = "string"

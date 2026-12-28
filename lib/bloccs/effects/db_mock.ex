@@ -29,7 +29,7 @@ defmodule Bloccs.Effects.DB.Mock do
     scope = "#{table}:insert"
 
     if scope in allow do
-      attrs = Map.new(List.wrap(attrs))
+      attrs = Map.new(attrs)
       row = Map.put(attrs, :id, :erlang.unique_integer([:positive, :monotonic]))
       record_insert(table, row)
       {:ok, row}
@@ -44,6 +44,27 @@ defmodule Bloccs.Effects.DB.Mock do
   @impl true
   def all(%__MODULE__{allow: allow}, table, filter) do
     with_scope(allow, table, "read", fn -> {:ok, rows_matching(table, filter)} end)
+  end
+
+  def all(cap, table, filter, opts) do
+    opts = Keyword.validate!(opts, [:order_by, :limit])
+
+    with {:ok, rows} <- all(cap, table, filter) do
+      rows =
+        case opts[:order_by] do
+          nil ->
+            rows
+
+          {field, dir} when dir in [:asc, :desc] ->
+            Enum.sort_by(rows, &Map.get(&1, to_string(field)), dir)
+        end
+
+      case opts[:limit] do
+        nil -> {:ok, rows}
+        n when is_integer(n) and n > 0 -> {:ok, Enum.take(rows, n)}
+        _ -> {:error, :invalid_limit}
+      end
+    end
   end
 
   @impl true
@@ -96,7 +117,32 @@ defmodule Bloccs.Effects.DB.Mock do
   end
 
   @impl true
-  def transaction(%__MODULE__{} = cap, fun_or_ops) do
+  def transaction(%__MODULE__{allow: []}, _),
+    do: Effects.deny!(:db, "transaction requires a scope")
+
+  def transaction(%__MODULE__{} = cap, ops), do: locked(fn -> transact(cap, ops) end)
+
+  defp locked(fun) do
+    if Process.get(__MODULE__) do
+      fun.()
+    else
+      :global.trans(
+        {__MODULE__, self()},
+        fn ->
+          Process.put(__MODULE__, true)
+
+          try do
+            fun.()
+          after
+            Process.delete(__MODULE__)
+          end
+        end,
+        [node()]
+      )
+    end
+  end
+
+  defp transact(cap, fun_or_ops) do
     snapshot = Agent.get(ensure_pid(), & &1)
 
     try do
@@ -120,7 +166,7 @@ defmodule Bloccs.Effects.DB.Mock do
     scope = "#{table}:#{action}"
 
     if scope in allow,
-      do: fun.(),
+      do: locked(fun),
       else: Effects.deny!(:db, "scope #{scope} not in #{inspect(allow)}")
   end
 
@@ -171,7 +217,7 @@ defmodule Bloccs.Effects.DB.Mock do
   def reset, do: Agent.update(ensure_pid(), fn _ -> [] end)
 
   defp record_insert(table, row) do
-    Agent.update(ensure_pid(), &[{table, row} | &1])
+    locked(fn -> Agent.update(ensure_pid(), &[{table, row} | &1]) end)
   end
 
   defp ensure_pid do

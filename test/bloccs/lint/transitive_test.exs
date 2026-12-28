@@ -12,16 +12,20 @@ defmodule Bloccs.Lint.TransitiveTest do
   alias Bloccs.Lint.Transitive
 
   @leak_node Bloccs.Test.HelperLeak.Node
+  defp violations do
+    {:ok, manifest} = Bloccs.Parser.parse_node("test/support/helper_leak.bloccs")
+    Transitive.lint(@leak_node, manifest)
+  end
 
   test "follows the node body into a same-app helper and flags its File.write!" do
-    violations = Transitive.lint(@leak_node)
+    violations = violations()
 
     assert Enum.any?(violations, &(&1.reason =~ "file IO")),
            "expected a file-IO violation, got: #{inspect(violations)}"
   end
 
   test "the flagged call is attributed to the helper, reached from effect_shell" do
-    violations = Transitive.lint(@leak_node)
+    violations = violations()
     leak = Enum.find(violations, &(&1.reason =~ "file IO"))
 
     assert leak.kind == :effect_shell
@@ -29,7 +33,7 @@ defmodule Bloccs.Lint.TransitiveTest do
   end
 
   test "the pure helper reachable from pure_core is not flagged" do
-    violations = Transitive.lint(@leak_node)
+    violations = violations()
     # Clean.normalize/1 uses only Map.* — the pure_core path must be clean.
     refute Enum.any?(violations, &(&1.kind == :pure_core))
   end

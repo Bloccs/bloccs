@@ -18,3 +18,7 @@ flagged = { schema = "Message@1" }
 [contract]
 pure_core    = "Tour.Nodes.Classify.transform/2"
 effect_shell = "Tour.Nodes.Classify.execute/2"
+
+[schemas."Message@1"]
+id = "string"
+text = "string"

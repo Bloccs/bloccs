@@ -20,7 +20,9 @@ defmodule Mix.Tasks.Bloccs.New do
   @impl Mix.Task
   def run([]), do: Mix.raise("usage: mix bloccs.new <name>")
 
-  def run([name | _]) do
+  def run([_, _ | _]), do: Mix.raise("usage: mix bloccs.new <name>")
+
+  def run([name]) do
     if File.exists?(name) do
       Mix.raise("path #{name} already exists")
     end
@@ -28,6 +30,10 @@ defmodule Mix.Tasks.Bloccs.New do
     # `name` may be a path (e.g. `apps/my_flow`); the app atom + module base come
     # from its last segment.
     app = Path.basename(name)
+
+    unless Regex.match?(~r/\A[a-z][a-z0-9_]*\z/, app),
+      do: Mix.raise("use a lowercase snake_case project name")
+
     mod = Macro.camelize(app)
 
     File.mkdir_p!(Path.join([name, "lib", app]))
@@ -37,6 +43,22 @@ defmodule Mix.Tasks.Bloccs.New do
     File.mkdir_p!(Path.join(name, "networks"))
 
     write = fn parts, contents -> File.write!(Path.join([name | parts]), contents) end
+
+    File.mkdir_p!(Path.join(name, "test"))
+    write.([".gitignore"], "/_build/\n/deps/\n")
+    write.(["test", "test_helper.exs"], "ExUnit.start()\n")
+
+    write.(["test", "hello_test.exs"], """
+    defmodule #{mod}.HelloTest do
+      use ExUnit.Case
+
+      test "the supervised network returns a greeting" do
+        Bloccs.Router.register_sink(:hello, :greeter, :reply, self())
+        assert {:ok, _} = Bloccs.cast(:hello, :entry, %{"name" => "ada"})
+        assert_receive {:bloccs_sink, :hello, :greeter, :reply, %{message: "Hello, Ada!"}}, 2_000
+      end
+    end
+    """)
 
     write.(["mix.exs"], mix_exs(app, mod))
     write.(["config", "config.exs"], config_exs())
@@ -71,6 +93,7 @@ defmodule Mix.Tasks.Bloccs.New do
           app: :#{name},
           version: "0.1.0",
           elixir: "~> 1.18",
+          compilers: List.insert_at(Mix.compilers(), Enum.find_index(Mix.compilers(), &(&1 == :app)), :bloccs),
           deps: deps()
         ]
       end
@@ -84,7 +107,7 @@ defmodule Mix.Tasks.Bloccs.New do
 
       defp deps do
         [
-          {:bloccs, "~> 0.1"}
+          {:bloccs, "~> 0.14.0"}
         ]
       end
     end
@@ -117,7 +140,7 @@ defmodule Mix.Tasks.Bloccs.New do
         # Port schemas must be registered before any message flows.
         #{mod}.Schemas.register()
 
-        Supervisor.start_link([], strategy: :one_for_one, name: #{mod}.Supervisor)
+        Supervisor.start_link([Bloccs.Compiled.Hello.Supervisor], strategy: :one_for_one, name: #{mod}.Supervisor)
       end
     end
     """
@@ -173,6 +196,11 @@ defmodule Mix.Tasks.Bloccs.New do
 
     [doc]
     intent = "Greet a name."
+
+    [schemas."Name@1"]
+    name = "string"
+    [schemas."Greeting@1"]
+    message = "string"
 
     [ports.in]
     greeting = { schema = "Name@1" }
@@ -238,7 +266,7 @@ defmodule Mix.Tasks.Bloccs.New do
     - `lib/#{name}/schemas.ex` — versioned port schemas, registered on app start
     - `networks/hello.bloccs` — wires the node into a runnable network
 
-    See the [bloccs guides](https://github.com/Bloccs/bloccs/tree/main/app/bloccs/guides)
+    See the [bloccs guides](https://github.com/Bloccs/bloccs/tree/main/guides)
     for the full walkthrough.
     """
   end

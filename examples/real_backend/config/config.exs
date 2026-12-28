@@ -28,3 +28,5 @@ config :bloccs, :effect_backends,
 # Point the bloccs Ecto DB adapter at our repo, and echo the generated `id`
 # back on insert (the `quotes` table's autoincrement primary key).
 config :bloccs, Bloccs.Effects.DB.Ecto, repo: PriceWatch.Repo, returning: [:id]
+
+config :bloccs, Bloccs.Effects.HTTP.Req, allow_private: true

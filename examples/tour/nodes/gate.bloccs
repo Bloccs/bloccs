@@ -18,3 +18,11 @@ audit = { schema = "Audit@1" }
 [contract]
 pure_core    = "Tour.Nodes.Gate.transform/2"
 effect_shell = "Tour.Nodes.Gate.execute/2"
+
+[schemas."Audit@1"]
+id = "string"
+note = "string"
+
+[schemas."Message@1"]
+id = "string"
+text = "string"

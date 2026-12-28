@@ -28,7 +28,6 @@ defmodule Bloccs.Manifest.Schemas do
   @type t :: %{String.t() => [Schema.field()]}
 
   @scalars ~w(string integer float boolean atom map)
-  @id ~r/^[A-Z][A-Za-z0-9_]*@[1-9]\d*$/
 
   @doc """
   Cast a decoded `[schemas]` table. Returns the schemas, or a message per
@@ -50,7 +49,7 @@ defmodule Bloccs.Manifest.Schemas do
   def cast(_), do: {:error, ["expected a table of \"Name@N\" tables"]}
 
   defp cast_schema(id, fields) when is_map(fields) do
-    if Regex.match?(@id, id) do
+    if Schema.valid_id?(id) do
       {cast, errors} =
         Enum.reduce(fields, {[], []}, fn {name, type}, {acc, errs} ->
           case cast_type(type) do
@@ -74,7 +73,7 @@ defmodule Bloccs.Manifest.Schemas do
   end
 
   defp cast_type(type) when is_binary(type) do
-    if Regex.match?(@id, type), do: {:ok, type}, else: :error
+    if Schema.valid_id?(type), do: {:ok, type}, else: :error
   end
 
   defp cast_type(_), do: :error
@@ -140,6 +139,7 @@ defmodule Bloccs.Manifest.Schemas do
         ref = ref_of(type),
         ref != nil,
         not Map.has_key?(schemas, ref),
+        Schema.lookup(ref) == :error,
         do: {id, name, ref}
   end
 
@@ -148,8 +148,8 @@ defmodule Bloccs.Manifest.Schemas do
   name, and every schema those name in turn.
   """
   @spec for_node(t(), Node.t()) :: t()
-  def for_node(schemas, %Node{ports_in: ports_in}) do
-    roots = for {_, %Port{schema: id}} <- ports_in, do: id
+  def for_node(schemas, %Node{ports_in: ports_in, ports_out: ports_out}) do
+    roots = for %Port{schema: id} <- Map.values(ports_in) ++ Map.values(ports_out), do: id
     Map.take(schemas, closure(roots, schemas, MapSet.new()))
   end
 

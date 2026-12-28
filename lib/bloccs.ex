@@ -1,10 +1,10 @@
 defmodule Bloccs do
   @moduledoc """
-  A typed declarative IR for Agentic Computation Graphs (ACGs) that compiles
+  Typed dataflow with machine-checked capability boundaries. A manifest compiles
   to a Broadway supervision tree on the BEAM.
 
   See `Bloccs.Manifest.Node`, `Bloccs.Manifest.Network`, `Bloccs.Parser`,
-  `Bloccs.Validator`, and `Bloccs.Compiler` for the v0.1 surface.
+  `Bloccs.Validator`, and `Bloccs.Compiler` for the public API.
 
   ## Request/response
 
@@ -98,11 +98,12 @@ defmodule Bloccs do
 
     with true <- Collector.valid_timeout?(timeout),
          {:ok, producer, id, meta} <- prepare(network, port) do
-      case mode do
-        :call -> Collector.register(network, id, timeout)
-        :async -> Collector.register_async(network, id, self(), timeout)
-        :none -> :ok
-      end
+      :ok =
+        case mode do
+          :call -> Collector.register(network, id, timeout)
+          :async -> Collector.register_async(network, id, self(), timeout)
+          :none -> :ok
+        end
 
       left =
         if timeout == :infinity,

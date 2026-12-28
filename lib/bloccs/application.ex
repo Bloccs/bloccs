@@ -11,6 +11,8 @@ defmodule Bloccs.Application do
       # so introspection tools can enumerate them without scanning the tree.
       {Registry, keys: :unique, name: Bloccs.NetworkRegistry},
       {Task.Supervisor, name: Bloccs.TaskSupervisor},
+      {Task.Supervisor, name: Bloccs.RetrySupervisor, max_children: 10_000},
+      {Task.Supervisor, name: Bloccs.TimeoutSupervisor, max_children: 128},
       Bloccs.Idempotency,
       Bloccs.Router,
       Bloccs.Join,

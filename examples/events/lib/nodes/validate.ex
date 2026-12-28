@@ -8,7 +8,7 @@ defmodule Events.Nodes.Validate do
 
   @spec transform(map(), Bloccs.Context.t()) :: {:ok, map()} | {:error, term()}
   def transform(event, _ctx) do
-    if map_size(event.payload) > 0 do
+    if map_size(Map.fetch!(event, :payload)) > 0 do
       {:ok, event}
     else
       {:error, :empty_payload}

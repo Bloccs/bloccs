@@ -28,6 +28,28 @@ defmodule Bloccs.Effects.HTTP do
 
   @doc "GET `url` through the bound HTTP backend."
   @spec get(cap(), String.t()) :: response()
+  def get(cap, url, headers), do: request(cap, :get, url, nil, headers)
+  def post(cap, url, body, headers), do: request(cap, :post, url, body, headers)
+  def put(cap, url, body, headers \\ []), do: request(cap, :put, url, body, headers)
+  def patch(cap, url, body, headers \\ []), do: request(cap, :patch, url, body, headers)
+  def delete(cap, url, headers \\ []), do: request(cap, :delete, url, nil, headers)
+
+  defp request(cap, method, url, body, headers) do
+    headers =
+      Enum.map(headers, fn {k, v} ->
+        k = String.downcase(to_string(k))
+
+        if k in ~w(host content-length transfer-encoding connection upgrade accept-encoding) or
+             not Regex.match?(~r/\A[a-z0-9_-]+\z/, k) or not is_binary(v) or
+             String.contains?(v, ["\r", "\n"]),
+           do: Bloccs.Effects.deny!(:http, "invalid request header")
+
+        {k, v}
+      end)
+
+    Bloccs.Effects.dispatch(:http, cap, :request_with_headers, [method, url, body, headers])
+  end
+
   def get(cap, url), do: Bloccs.Effects.dispatch(:http, cap, :get, [url])
 end
 
@@ -94,6 +116,9 @@ defmodule Bloccs.Effects.DB do
 
   @doc "Fetch every row in `table` matching `filter` (empty filter = all rows)."
   @spec all(cap(), table(), filter()) :: {:ok, [row()]} | {:error, term()}
+  def all(cap, table, filter, opts),
+    do: Bloccs.Effects.dispatch(:db, cap, :all, [table, filter, opts])
+
   def all(cap, table, filter \\ %{}), do: Bloccs.Effects.dispatch(:db, cap, :all, [table, filter])
 
   @doc """

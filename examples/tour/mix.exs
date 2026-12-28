@@ -7,6 +7,7 @@ defmodule Tour.MixProject do
   #
   #   mix tour.hello      — one pure node          (node, port, schema, the loop)
   #   mix tour.pipeline   — two nodes + one effect (edges, effect shell)
+  #   mix tour.filter     — drop and split messages
   #   mix tour.branching  — a router + fan-out     (branching, multiple out-ports)
 
   def project do

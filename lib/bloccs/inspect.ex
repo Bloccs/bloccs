@@ -71,8 +71,13 @@ defmodule Bloccs.Inspect do
   defp redact({k, v}, keys) when is_atom(k) or is_binary(k),
     do: {k, if(secret?(k, keys), do: "[redacted]", else: redact(v, keys))}
 
-  defp redact(tuple, keys) when is_tuple(tuple),
-    do: tuple |> Tuple.to_list() |> redact(keys) |> List.to_tuple()
+  defp redact(tuple, keys) when is_tuple(tuple) do
+    if tuple_size(tuple) > 1 and secret?(elem(tuple, 0), keys) do
+      {elem(tuple, 0), "[redacted]"}
+    else
+      tuple |> Tuple.to_list() |> redact(keys) |> List.to_tuple()
+    end
+  end
 
   defp redact(other, _keys), do: other
 

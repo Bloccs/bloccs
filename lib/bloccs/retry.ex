@@ -16,7 +16,7 @@ defmodule Bloccs.Retry do
   - `max` — maximum number of *retries* (attempt 0 is the original delivery, so
     `max = 3` means up to 4 total attempts)
   - `on` — list of failure-reason tags to retry; empty/absent means "retry any
-    transient failure"
+    transient failure" for nodes without effects. Effectful nodes require explicit safe tags.
   - `base_ms` — backoff base in ms (default #{100})
 
   Some failures are *permanent* — retrying cannot help — and are never retried

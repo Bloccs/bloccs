@@ -4,7 +4,7 @@ version = "0.1.0"
 runtime = "beam"
 
 [nodes]
-fetch  = { use = "../nodes/fetch_quote.bloccs" }
+fetch  = { use = "../nodes/fetch_quote.bloccs", config = { base_url = "http://localhost:4011" } }
 record = { use = "../nodes/record_quote.bloccs" }
 
 [[edges]]
@@ -22,4 +22,3 @@ max_seconds  = 60
 
 [deploy]
 concurrency = { fetch = 2, record = 1 }
-placement   = "default"

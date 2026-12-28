@@ -6,7 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.14.0] — 2026-11-12
+## [0.14.0] — release candidate
+
+### Breaking changes
+
+- Enforce schemas at input and output, validate generated identifiers and restrict effect facades to the current execution. Review [migration steps](guides/hardening.md).
+- Report dropped, skipped and uncertain outcomes. Delivery remains in memory.
+- Support bounded generic ports, single-stage nodes, logging, HTTP request headers, DB read options and precompiled OTP networks.
+
 
 ### Added
 
@@ -97,14 +104,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **Transitive capability lint (`mix bloccs.lint`, `Bloccs.Lint.Transitive`).** The
+- **Transitive capability lint (`mix bloccs.lint`, Bloccs.Lint.Transitive).** The
   0.11 compile-time linter is intraprocedural — it checks a node's own
   `pure_core` / `effect_shell` body but permits calls into same-application helper
   modules without traversing them, so a body could reach the world through one hop
   of indirection (`MyApp.Helper.persist/1`, where `MyApp.Helper` does
   `File.write!`). This pass closes that gap: from each node's two contract
   functions it walks the call graph over same-app helpers — reading their bodies
-  from BEAM abstract code (`Bloccs.Lint.Beam`) — and applies the same capability
+  from BEAM abstract code (Bloccs.Lint.Beam) — and applies the same capability
   policy to every reachable call. It is what makes "the declared-effect facade is
   the only path to the world" hold through helper indirection, not just for
   directly-written calls.
@@ -354,6 +361,8 @@ adding surface. No manifest-format changes; one new telemetry event.
   - `Bloccs.Collector.stats/0` returns a snapshot of in-flight requests
     (`%{in_flight, by_network}`).
 
+## [0.6.0]
+
 ### Added
 
 - **Request/response — `Bloccs.call/4` and `Bloccs.cast/4`.** A network was until
@@ -554,7 +563,7 @@ First public release.
 - **Cyclic networks** are out of scope (DAG-only); feedback loops need a
   deadlock-safe edge mode still on the roadmap.
 
-[Unreleased]: https://github.com/Bloccs/bloccs/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/Bloccs/bloccs/compare/v0.13.0...HEAD
 [0.9.0]: https://github.com/Bloccs/bloccs/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Bloccs/bloccs/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Bloccs/bloccs/compare/v0.6.0...v0.7.0
@@ -563,3 +572,11 @@ First public release.
 [0.4.0]: https://github.com/Bloccs/bloccs/compare/v0.3.0...v0.4.0
 [0.1.1]: https://github.com/Bloccs/bloccs/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Bloccs/bloccs/releases/tag/v0.1.0
+[0.2.0]: https://github.com/Bloccs/bloccs/compare/v0.1.1...v0.2.0
+[0.3.0]: https://github.com/Bloccs/bloccs/compare/v0.2.0...v0.3.0
+[0.9.1]: https://github.com/Bloccs/bloccs/compare/v0.9.0...v0.9.1
+[0.10.0]: https://github.com/Bloccs/bloccs/compare/v0.9.1...v0.10.0
+[0.11.0]: https://github.com/Bloccs/bloccs/compare/v0.10.0...v0.11.0
+[0.12.0]: https://github.com/Bloccs/bloccs/compare/v0.11.0...v0.12.0
+[0.13.0]: https://github.com/Bloccs/bloccs/compare/v0.12.0...v0.13.0
+[0.14.0]: https://github.com/Bloccs/bloccs/compare/v0.13.0...v0.14.0

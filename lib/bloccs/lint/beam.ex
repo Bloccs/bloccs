@@ -64,6 +64,16 @@ defmodule Bloccs.Lint.Beam do
   # Walk Erlang Abstract Format collecting calls. Specific call/receive shapes are
   # matched first; every other tuple/list is traversed generically so nothing is
   # missed regardless of the surrounding expression (case, block, match, …).
+  defp walk(
+         {:call, anno, {:remote, _, {:atom, _, :elixir_erl_pass}, {:atom, _, :no_parens_remote}},
+          [receiver, {:atom, _, key}]},
+         acc
+       ) do
+    if :erl_anno.generated(anno) and Bloccs.Node.EffectLint.context_field?(key),
+      do: walk(receiver, acc),
+      else: walk(receiver, [{:dynamic, ln(anno)} | acc])
+  end
+
   defp walk({:call, anno, {:remote, _, {:atom, _, mod}, {:atom, _, fun}}, args}, acc) do
     acc = record(anno, {:remote, mod, fun, length(args), ln(anno)}, acc)
     walk(args, acc)
@@ -104,11 +114,6 @@ defmodule Bloccs.Lint.Beam do
   defp walk(tuple, acc) when is_tuple(tuple), do: walk(Tuple.to_list(tuple), acc)
   defp walk(list, acc) when is_list(list), do: Enum.reduce(list, acc, &walk/2)
   defp walk(_leaf, acc), do: acc
-
-  # Elixir emits this specific fallback for a map field read.
-  defp record(anno, {:remote, :elixir_erl_pass, :no_parens_remote, 2, _} = call, acc) do
-    if :erl_anno.generated(anno), do: acc, else: [call | acc]
-  end
 
   defp record(_anno, call, acc), do: [call | acc]
 

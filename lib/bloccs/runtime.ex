@@ -82,8 +82,12 @@ defmodule Bloccs.Runtime do
   @spec batch_message(Message.t(), Config.t()) :: Message.t()
   def batch_message(%Message{} = msg, %Config{manifest: manifest, in_port: in_port} = cfg) do
     case Pipeline.validate_inbound(manifest, in_port, msg.data, cfg.schemas) do
-      :ok -> Message.put_batcher(msg, :default)
-      {:error, reason} -> Message.failed(msg, reason)
+      :ok ->
+        Message.put_batcher(msg, :default)
+
+      {:error, reason} ->
+        report_error(msg, cfg, :validate, reason)
+        Message.failed(msg, reason)
     end
   end
 
@@ -93,20 +97,20 @@ defmodule Bloccs.Runtime do
   emits the aggregate result (or splits / drops, like any node). Returns the
   (possibly failed) messages — called from the generated `handle_batch/4`.
 
-  Best-effort / at-least-once: a failed aggregate fails every message in the
-  batch, and Broadway re-delivers per its config. The batch path does not run
+  Delivery is best effort. A failed aggregate fails every message in the
+  batch without broker redelivery. The batch path does not run
   per-message retry / idempotency / timeout (the validator rejects those on a
   `[batch]` node).
   """
   @spec process_batch([Message.t()], Config.t()) :: [Message.t()]
   def process_batch(messages, %Config{manifest: manifest} = cfg) do
-    # One in-port signal per batch, so coverage/trace mark the port reached.
-    :telemetry.execute(
-      [:bloccs, :node, :start],
-      %{system_time: System.system_time()},
-      batch_meta(cfg)
-    )
+    :telemetry.span([:bloccs, :node], batch_meta(cfg), fn ->
+      result = do_batch(messages, manifest, cfg)
+      {result, Map.merge(batch_meta(cfg), outcome_meta(hd(result)))}
+    end)
+  end
 
+  defp do_batch(messages, manifest, cfg) do
     data = Enum.map(messages, & &1.data)
     # Fan-in: the aggregate's parents are every message in the batch.
     ctx = Bloccs.Lineage.merge(Enum.map(messages, &Bloccs.Lineage.of(&1.metadata)))
@@ -141,19 +145,22 @@ defmodule Bloccs.Runtime do
   message. Called from the generated per-in-port `handle_message/3` of a join.
   """
   @spec join_arrival(Message.t(), Config.t(), atom()) :: Message.t()
-  def join_arrival(%Message{} = msg, %Config{manifest: manifest} = cfg, port) do
+  def join_arrival(%Message{} = msg, cfg, port) do
+    meta = base_meta(cfg, msg) |> Map.put(:in_port, port)
+
+    :telemetry.span([:bloccs, :node], meta, fn ->
+      result = do_join(msg, cfg, port)
+      {result, Map.merge(meta, outcome_meta(result))}
+    end)
+  end
+
+  defp do_join(msg, %Config{manifest: manifest} = cfg, port) do
     case Pipeline.validate_inbound(manifest, port, msg.data, cfg.schemas) do
       {:error, reason} ->
+        report_error(msg, cfg, :validate, reason)
         Message.failed(msg, reason)
 
       :ok ->
-        # Mark the in-port reached (coverage/trace) before correlating.
-        :telemetry.execute(
-          [:bloccs, :node, :start],
-          %{system_time: System.system_time()},
-          join_meta(cfg, port)
-        )
-
         lineage = Bloccs.Lineage.of(msg.metadata)
 
         case Bloccs.Join.arrive({cfg.network_id, cfg.local_id}, port, msg.data, lineage) do
@@ -201,7 +208,7 @@ defmodule Bloccs.Runtime do
   defp run_and_dispatch(manifest, data, cfg, lineage_ctx) do
     ctx = Context.new(effects: %Effects.Capabilities{}, config: cfg.config, received_at: nil)
 
-    case run_node(manifest, data, ctx) do
+    case validate_output(run_node(manifest, data, ctx), cfg) do
       {:emits, []} ->
         :dropped
 
@@ -233,6 +240,14 @@ defmodule Bloccs.Runtime do
     dedup = dedup_target(cfg, msg.data)
 
     case claim(dedup, msg) do
+      :invalid ->
+        report_error(msg, cfg, :validate, :invalid_idempotency_key)
+        Message.failed(msg, :invalid_idempotency_key)
+
+      :unavailable ->
+        report_error(msg, cfg, :execute, :idempotency_unavailable)
+        Message.failed(msg, :idempotency_unavailable)
+
       :duplicate ->
         # Key already reserved (in-flight) or completed: ack and skip.
         report_error(msg, cfg, :execute, :skipped)
@@ -250,11 +265,17 @@ defmodule Bloccs.Runtime do
   defp run(%Message{data: data} = msg, %Config{manifest: manifest} = cfg, dedup) do
     ctx = Context.new(effects: %Effects.Capabilities{}, config: cfg.config, received_at: nil)
 
-    case execute(manifest, data, ctx, manifest.contract.timeout_ms) do
+    case validate_output(execute(manifest, data, ctx, manifest.contract.timeout_ms), cfg) do
       {:emits, emits} -> dispatch_emits(emits, msg, cfg, dedup)
       {:error, reason} -> fail_or_retry(msg, reason, cfg, dedup, :execute)
     end
   end
+
+  defp validate_output({:emits, emits} = result, cfg) do
+    with :ok <- Pipeline.validate_outbound(cfg.manifest, emits, cfg.schemas), do: result
+  end
+
+  defp validate_output(err, _), do: err
 
   # The side effect has already run; dispatching emits is delivery, not
   # re-execution. So the work is marked done up front, and a delivery failure
@@ -352,11 +373,17 @@ defmodule Bloccs.Runtime do
     attempt = attempt(msg)
 
     uncertain =
-      (reason == :timeout or match?({:node_crash, _}, reason)) and
+      (reason in [:timeout, :response_too_large] or is_exception(reason) or
+         match?({:http_status, status, _} when status >= 500, reason) or
+         match?({:node_crash, _}, reason)) and
         Bloccs.Manifest.Effects.declared(cfg.manifest.effects) != []
 
-    if not uncertain and Retry.retriable?(reason, policy, attempt) do
-      delay = Retry.backoff_ms(policy, attempt)
+    explicit = policy && policy.on not in [nil, []]
+    safe = Bloccs.Manifest.Effects.declared(cfg.manifest.effects) == [] or explicit == true
+
+    if safe and not uncertain and Retry.retriable?(reason, policy, attempt) do
+      base_delay = Retry.backoff_ms(policy, attempt)
+      delay = base_delay - (:rand.uniform(1 + div(base_delay, 5)) - 1)
       producer = Router.producer_name(cfg.network_id, cfg.local_id, cfg.in_port)
 
       # Preserve the message's lineage across the retry (it is the same message),
@@ -366,6 +393,7 @@ defmodule Bloccs.Runtime do
       retry_meta =
         msg.metadata
         |> Map.put(:bloccs_attempt, attempt + 1)
+        |> Map.put(:bloccs_origin, {cfg.network_id, cfg.local_id, network_owner(cfg.network_id)})
         |> then(&if dedup, do: Map.put(&1, :bloccs_dedup, dedup), else: &1)
 
       case Producer.push_after(producer, msg.data, retry_meta, delay) do
@@ -373,6 +401,11 @@ defmodule Bloccs.Runtime do
           emit(:retry, %{delay_ms: delay, next_attempt: attempt + 1}, cfg, msg, %{reason: reason})
           # Keep the reservation — the scheduled retry will complete or release it.
           msg
+
+        :overloaded ->
+          release(dedup)
+          report_error(msg, cfg, :dispatch, :overloaded)
+          Message.failed(msg, :overloaded)
 
         :no_producer ->
           # The producer is already gone (network tearing down or restarting):
@@ -389,6 +422,13 @@ defmodule Bloccs.Runtime do
       reason = if uncertain, do: {:unknown_outcome, reason}, else: reason
       report_error(msg, cfg, phase, reason)
       Message.failed(msg, reason)
+    end
+  end
+
+  defp network_owner(network) do
+    case Bloccs.Discovery.lookup(network) do
+      {:ok, entry} -> entry.pid
+      :error -> nil
     end
   end
 
@@ -432,8 +472,9 @@ defmodule Bloccs.Runtime do
   # idempotency key (or the key field is absent from the payload).
   defp dedup_target(%Config{manifest: m, network_id: n, local_id: l}, data) do
     case idempotency_key(m.contract.idempotency, data) do
+      {:ok, nil} -> :invalid
       {:ok, value} -> {{n, l}, value}
-      :none -> nil
+      :none -> if m.contract.idempotency, do: :invalid, else: nil
     end
   end
 
@@ -457,13 +498,15 @@ defmodule Bloccs.Runtime do
 
   # Atomically claim the key for this delivery. Retries (attempt > 0) already
   # own the key from the first attempt, so they bypass reservation.
+  defp claim(:invalid, _), do: :invalid
   defp claim(nil, _msg), do: :proceed
 
   defp claim({scope, key}, msg) do
     cond do
-      attempt(msg) > 0 -> :proceed
+      attempt(msg) > 0 -> if Idempotency.seen?(scope, key), do: :proceed, else: :unavailable
       Idempotency.reserve(scope, key) -> :proceed
-      true -> :duplicate
+      Idempotency.seen?(scope, key) -> :duplicate
+      true -> :unavailable
     end
   end
 
@@ -479,7 +522,7 @@ defmodule Bloccs.Runtime do
   # Declared timeout: run pure+shell in an unlinked supervised Task and bound it. The Task
   # computes the *outcome* only — router dispatch happens in the caller — so a
   # timed-out (brutally killed) Task can never emit a half-finished message.
-  # `:timeout` is a transient reason (M19 retry treats it as retriable).
+  # Effectful timeouts are terminal because their outcome is uncertain.
   defp execute(manifest, data, ctx, timeout_ms) when is_integer(timeout_ms) do
     task =
       Task.Supervisor.async_nolink(Bloccs.TaskSupervisor, fn -> run_node(manifest, data, ctx) end)

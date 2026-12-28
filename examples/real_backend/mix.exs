@@ -12,6 +12,8 @@ defmodule PriceWatch.MixProject do
       app: :price_watch,
       version: "0.1.0",
       elixir: "~> 1.18",
+      compilers:
+        List.insert_at(Mix.compilers(), Enum.find_index(Mix.compilers(), &(&1 == :app)), :bloccs),
       deps: deps()
     ]
   end

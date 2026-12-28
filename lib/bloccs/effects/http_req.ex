@@ -18,10 +18,10 @@ defmodule Bloccs.Effects.HTTP.Req do
   not followed. At most 10 redirects are followed; beyond that the call
   resolves to `{:error, {:too_many_redirects, url}}`.
 
-  Extra Req options (timeouts, retries, a test adapter/plug, auth headers) can
+  Extra Req options (timeouts, a test adapter/plug, auth headers) can
   be supplied globally:
 
-      config :bloccs, Bloccs.Effects.HTTP.Req, req_options: [retry: :transient]
+      config :bloccs, Bloccs.Effects.HTTP.Req, req_options: [receive_timeout: 5000]
 
   Responses with a 2xx status resolve to `{:ok, body}` (a decoded JSON object is
   a map); non-2xx resolves to `{:error, {:http_status, status, body}}`; a
@@ -59,6 +59,13 @@ defmodule Bloccs.Effects.HTTP.Req do
   @impl true
   def get(%__MODULE__{} = cap, url), do: request(cap, "GET", url, [])
 
+  def request_with_headers(cap, method, url, body, headers) do
+    opts =
+      if method in [:get, :delete], do: [headers: headers], else: [headers: headers, json: body]
+
+    request(cap, String.upcase(to_string(method)), url, opts)
+  end
+
   @max_redirects 10
   @redirect_statuses [301, 302, 303, 307, 308]
 
@@ -78,7 +85,17 @@ defmodule Bloccs.Effects.HTTP.Req do
   defp run(decl, method, url, opts, redirects_left) do
     verb = method |> String.downcase() |> String.to_existing_atom()
 
-    case apply(Req, verb, [url, Keyword.put(opts, :redirect, false)]) do
+    config = Application.get_env(:bloccs, __MODULE__, [])
+    max = Keyword.get(config, :max_response_bytes, 2_000_000)
+    opts = Keyword.merge(opts, redirect: false, retry: false)
+
+    case transport(verb, url, opts, config, max) do
+      {:ok, %{body: :too_large}} ->
+        {:error, :response_too_large}
+
+      {:ok, %{body: body}} when is_binary(body) and byte_size(body) > max ->
+        {:error, :response_too_large}
+
       {:ok, %{status: status} = resp} when status in @redirect_statuses ->
         follow_redirect(decl, method, url, resp, opts, redirects_left)
 
@@ -106,8 +123,31 @@ defmodule Bloccs.Effects.HTTP.Req do
         {next_method, next_opts} = redirect_method(resp.status, method, opts)
 
         case Allowlist.check(allow, methods, next_method, next_url) do
-          :ok -> run(decl, next_method, next_url, next_opts, redirects_left - 1)
-          {:deny, detail} -> Effects.deny!(:http, "redirect denied: #{detail}")
+          :ok ->
+            a = URI.parse(url)
+            b = URI.parse(next_url)
+
+            if a.scheme == "https" and b.scheme != "https",
+              do: Effects.deny!(:http, "redirect denied: scheme downgrade")
+
+            next_opts =
+              if {a.scheme, a.host, a.port} == {b.scheme, b.host, b.port},
+                do: next_opts,
+                else:
+                  Keyword.drop(next_opts, [
+                    :headers,
+                    :auth,
+                    :body,
+                    :form,
+                    :json,
+                    :params,
+                    :form_multipart
+                  ])
+
+            run(decl, next_method, next_url, next_opts, redirects_left - 1)
+
+          {:deny, detail} ->
+            Effects.deny!(:http, "redirect denied: #{detail}")
         end
     end
   end
@@ -129,6 +169,73 @@ defmodule Bloccs.Effects.HTTP.Req do
 
   defp ok_body(body) when is_map(body), do: {:ok, body}
   defp ok_body(body), do: {:ok, %{"body" => body}}
+
+  # Injected test transports do not open a socket. For Finch validate all
+  # answers, then connect to a literal address with the original TLS hostname.
+  defp transport(verb, url, opts, config, max) do
+    if opts[:adapter] || opts[:plug] do
+      apply(Req, verb, [url, opts])
+    else
+      uri = URI.parse(url)
+      host = String.trim_trailing(uri.host, ".")
+
+      addresses =
+        for family <- [:inet, :inet6],
+            {:ok, ips} <- [:inet.getaddrs(String.to_charlist(host), family)],
+            ip <- ips,
+            do: ip
+
+      cond do
+        addresses == [] ->
+          {:error, :nxdomain}
+
+        config[:allow_private] != true and not Enum.all?(addresses, &Allowlist.public?/1) ->
+          Effects.deny!(:http, "private address denied")
+
+        true ->
+          ip = hd(addresses)
+          dest = URI.to_string(%{uri | host: to_string(:inet.ntoa(ip)), authority: nil})
+
+          authority =
+            URI.to_string(%URI{scheme: uri.scheme, host: host, port: uri.port})
+            |> String.split("://")
+            |> List.last()
+
+          headers = [{"host", authority} | Enum.to_list(opts[:headers] || [])]
+          connect = Keyword.put(opts[:connect_options] || [], :hostname, host)
+
+          stream = fn {:data, data}, {req, resp} ->
+            body = resp.body || ""
+
+            if byte_size(body) + byte_size(data) > max,
+              do: {:halt, {req, %{resp | body: :too_large}}},
+              else: {:cont, {req, %{resp | body: body <> data}}}
+          end
+
+          pinned =
+            Keyword.merge(opts,
+              connect_options: connect,
+              headers: headers,
+              inet6: tuple_size(ip) == 8,
+              compressed: false,
+              raw: true,
+              into: stream
+            )
+
+          case apply(Req, verb, [dest, pinned]) do
+            {:ok, %{body: body, status: status} = resp}
+            when is_binary(body) and status in 200..299 ->
+              case Jason.decode(body) do
+                {:ok, decoded} -> {:ok, %{resp | body: decoded}}
+                _ -> {:ok, resp}
+              end
+
+            result ->
+              result
+          end
+      end
+    end
+  end
 
   defp configured_options do
     :bloccs

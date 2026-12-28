@@ -16,7 +16,7 @@ defmodule Mix.Tasks.PriceWatch.Demo do
 
   use Mix.Task
 
-  alias Bloccs.{Compiler, Parser, Producer, Router, Validator}
+  alias Bloccs.{Parser, Producer, Router, Validator}
 
   @network "networks/price_watch.bloccs"
 
@@ -30,8 +30,6 @@ defmodule Mix.Tasks.PriceWatch.Demo do
 
     {:ok, network} = Parser.parse_network(@network)
     :ok = Validator.validate_network(network)
-    {:ok, sup} = Compiler.compile_and_load(network)
-    {:ok, _} = sup.start_link([])
 
     Router.register_sink(:price_watch, :record, :recorded, self())
 

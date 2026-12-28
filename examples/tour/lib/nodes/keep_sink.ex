@@ -7,5 +7,6 @@ defmodule Tour.Nodes.KeepSink do
   def transform(message, _ctx), do: {:ok, message}
 
   @spec execute(map(), Bloccs.Context.t()) :: {:emit, atom(), map()}
-  def execute(message, _ctx), do: {:emit, :stored, %{id: message.id, outcome: "stored"}}
+  def execute(message, _ctx),
+    do: {:emit, :stored, %{id: Map.fetch!(message, :id), outcome: "stored"}}
 end

@@ -73,17 +73,20 @@ defmodule Bloccs.Producer do
   doesn't silently swallow the retry — if the name is still gone at fire time,
   a `[:bloccs, :producer, :enqueue_lost]` event is emitted and any idempotency
   reservation carried in `meta[:bloccs_dedup]` is released. If the buffer is
-  full when the timer fires, the enqueue is retried shortly rather than dropped.
-  Returns `:ok` or `:no_producer` (name not registered right now).
+  full when the timer fires, the retry waits in the admission queue.
+  Returns `:ok`, `:overloaded` or `:no_producer`.
   """
-  @spec push_after(atom(), term(), map(), non_neg_integer()) :: :ok | :no_producer
+  @spec push_after(atom(), term(), map(), non_neg_integer()) :: :ok | :no_producer | :overloaded
   def push_after(name, payload, meta, delay_ms) do
     case Registry.lookup(@registry, name) do
       [{_pid, _}] ->
-        {:ok, _tref} =
-          :timer.apply_after(delay_ms, __MODULE__, :push_scheduled, [name, payload, meta])
-
-        :ok
+        case Task.Supervisor.start_child(Bloccs.RetrySupervisor, fn ->
+               Process.sleep(delay_ms)
+               push_scheduled(name, payload, meta)
+             end) do
+          {:ok, _} -> :ok
+          {:error, _} -> :overloaded
+        end
 
       [] ->
         :no_producer
@@ -94,29 +97,59 @@ defmodule Bloccs.Producer do
   # Timer target for push_after/4: deliver the delayed enqueue, re-resolving
   # the producer by name so the message follows a restarted producer process.
   def push_scheduled(name, payload, meta) do
-    case Registry.lookup(@registry, name) do
+    owner_ok =
+      case meta[:bloccs_origin] do
+        {network, _, pid} when is_pid(pid) ->
+          match?({:ok, %{pid: ^pid}}, Bloccs.Discovery.lookup(network)) and Process.alive?(pid)
+
+        _ ->
+          true
+      end
+
+    case if(owner_ok, do: Registry.lookup(@registry, name), else: []) do
       [{pid, _}] ->
         send(pid, {:enqueue, payload, meta})
         :ok
 
       [] ->
-        # The producer disappeared between scheduling and firing (teardown or
-        # a restart that lost the registration). The work is lost — that's the
-        # documented non-durability — but it must never be lost silently, and
-        # it must not leave the idempotency key wedged until the TTL sweep.
-        case Map.get(meta, :bloccs_dedup) do
-          {scope, key} -> Bloccs.Idempotency.release(scope, key)
-          _ -> :ok
-        end
-
-        :telemetry.execute(
-          [:bloccs, :producer, :enqueue_lost],
-          %{},
-          %{name: name, attempt: Map.get(meta, :bloccs_attempt)}
-        )
-
-        :no_producer
+        lost(name, meta)
     end
+  end
+
+  defp lost(name, meta) do
+    # The producer disappeared between scheduling and firing (teardown or
+    # a restart that lost the registration). The work is lost — that's the
+    # documented non-durability — but it must never be lost silently, and
+    # it must not leave the idempotency key wedged until the TTL sweep.
+    case Map.get(meta, :bloccs_dedup) do
+      {scope, key} -> Bloccs.Idempotency.release(scope, key)
+      _ -> :ok
+    end
+
+    with {network, node, _} <- meta[:bloccs_origin],
+         %{trace_id: trace} <- Bloccs.Lineage.of(meta) do
+      Bloccs.Collector.report_error(network, trace, %Bloccs.EffectError{
+        network: network,
+        node: node,
+        attempt: meta[:bloccs_attempt],
+        phase: :dispatch,
+        reason: :enqueue_lost
+      })
+    end
+
+    :telemetry.execute(
+      [:bloccs, :producer, :enqueue_lost],
+      %{},
+      Map.merge(
+        %{name: name, attempt: Map.get(meta, :bloccs_attempt)},
+        case meta[:bloccs_origin] do
+          {net, node, _} -> %{network: net, node: node}
+          _ -> %{}
+        end
+      )
+    )
+
+    :no_producer
   end
 
   @typedoc """
@@ -164,6 +197,8 @@ defmodule Bloccs.Producer do
        queue: :queue.new(),
        pending_demand: 0,
        name: name,
+       network: opts[:network],
+       node: opts[:node],
        # nil = unbounded (the [ports.in].<port>.buffer manifest field)
        buffer: Keyword.get(opts, :buffer),
        # nil = no delay; otherwise hold each push this many ms (the [delay] field)
@@ -198,7 +233,7 @@ defmodule Bloccs.Producer do
         :telemetry.execute(
           [:bloccs, :producer, :backpressure],
           %{size: state.size + state.delayed},
-          %{name: state.name, buffer: state.buffer}
+          %{name: state.name, network: state.network, node: state.node, buffer: state.buffer}
         )
 
         ref = Process.monitor(elem(from, 0))
@@ -245,7 +280,7 @@ defmodule Bloccs.Producer do
       :queue.filter(
         fn
           {{from, _, ^ref, timer}, _, _} ->
-            if timer, do: Process.cancel_timer(timer)
+            _ = if timer, do: Process.cancel_timer(timer)
             GenStage.reply(from, {:error, :timeout})
             false
 
@@ -264,9 +299,14 @@ defmodule Bloccs.Producer do
   end
 
   def handle_info({:enqueue, payload, meta}, state) do
-    state = %{state | blocked: :queue.in({:retry, payload, meta}, state.blocked)}
-    {events, state} = drain(state, [])
-    {:noreply, events, state}
+    if :queue.len(state.blocked) >= Application.get_env(:bloccs, :max_pending, 10_000) do
+      _ = lost(state.name, meta)
+      {:noreply, [], state}
+    else
+      state = %{state | blocked: :queue.in({:retry, payload, meta}, state.blocked)}
+      {events, state} = drain(state, [])
+      {:noreply, events, state}
+    end
   end
 
   defp expired?(:infinity), do: false
@@ -316,7 +356,7 @@ defmodule Bloccs.Producer do
 
         {{:value, {{from, deadline, ref, timer}, payload, meta}}, rest} ->
           Process.demonitor(ref, [:flush])
-          if timer, do: Process.cancel_timer(timer)
+          _ = if timer, do: Process.cancel_timer(timer)
           state = %{state | blocked: rest}
 
           if expired?(deadline) or not Process.alive?(elem(from, 0)) do

@@ -27,7 +27,11 @@ defmodule Bloccs.Lint.Transitive do
   """
   @spec lint(module()) :: [violation()]
   def lint(node_module) do
-    manifest = node_module.__bloccs_manifest__()
+    lint(node_module, node_module.__bloccs_manifest__())
+  end
+
+  @doc false
+  def lint(node_module, manifest) do
     app = Application.get_application(node_module)
     lint_cfg = Map.get(manifest, :lint)
 

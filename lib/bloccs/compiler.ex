@@ -9,8 +9,8 @@ defmodule Bloccs.Compiler do
   - `Bloccs.Compiler.Network` — a Supervisor module that boots every pipeline
     and an edges-table module the Router consumes
 
-  Then the caller `Code.compile_file/1`s the emitted files (or
-  `Mix.Task` does it as part of `bloccs.compile`) and starts the supervisor.
+  The Mix compiler builds BEAMs for the application. The explicit
+  `mix bloccs.compile` task exports source for inspection.
   """
 
   alias Bloccs.Manifest.{Network, NetworkNode}
@@ -37,7 +37,13 @@ defmodule Bloccs.Compiler do
       Keyword.get_lazy(opts, :dest_dir, fn -> default_dest_dir(network) end)
 
     dir = Path.join(dest_dir, "nodes")
-    safe_path!(dest_dir, "nodes")
+    _ = safe_path!(dest_dir, "nodes")
+    _ = safe_path!(dest_dir, "supervisor.ex")
+
+    for {_, nn} <- network.nodes,
+        name <- Compiler.Node.filenames(nn),
+        do: _ = safe_path!(dir, name)
+
     File.mkdir_p!(dir)
     old = Path.wildcard(Path.join(dir, "*.ex"))
 
@@ -150,9 +156,31 @@ defmodule Bloccs.Compiler do
 
   # `:path` is where the file was read from, not part of what the node declares.
   defp differing_keys(a, b) do
+    a = unbind_generic_ports(a, b)
+
     for key <- Enum.sort(Map.keys(a) -- [:__struct__, :path]),
         Map.get(a, key) != Map.get(b, key),
         do: Atom.to_string(key)
+  end
+
+  # A generic port (`$T`) is bound per use, so the network's copy carries the
+  # concrete schema while the embedded one carries the variable. Put the
+  # variable back before comparing; every other port field must still match.
+  defp unbind_generic_ports(manifest, embedded) do
+    unbind = fn ports, embedded_ports ->
+      Map.new(ports, fn {name, port} ->
+        case embedded_ports do
+          %{^name => %{schema: "$" <> _ = var}} -> {name, %{port | schema: var}}
+          _ -> {name, port}
+        end
+      end)
+    end
+
+    %{
+      manifest
+      | ports_in: unbind.(manifest.ports_in, embedded.ports_in),
+        ports_out: unbind.(manifest.ports_out, embedded.ports_out)
+    }
   end
 
   defp rel(nil), do: "(no path)"
@@ -163,11 +191,17 @@ defmodule Bloccs.Compiler do
     path = Path.expand(name, dir)
 
     if Path.dirname(path) != Path.expand(dir) or
-         match?({:ok, %{type: :symlink}}, File.lstat(path)) or
-         match?({:ok, %{type: :symlink}}, File.lstat(dir)),
+         symlink_in_path?(path),
        do: raise(ArgumentError, "unsafe generated path")
 
     path
+  end
+
+  defp symlink_in_path?(path) do
+    parent = Path.dirname(path)
+
+    match?({:ok, %{type: :symlink}}, File.lstat(path)) or
+      (parent != path and symlink_in_path?(parent))
   end
 
   defp default_dest_dir(%Network{id: id}) do

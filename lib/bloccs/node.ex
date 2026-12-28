@@ -12,8 +12,8 @@ defmodule Bloccs.Node do
   bodies and enforces two things:
 
   - **Undeclared-axis use** — a `ctx.effects.X.*` access for an axis `X` not
-    declared in `[effects]` emits a warning (the runtime capability struct
-    raises `Bloccs.Effects.Denied` either way).
+    declared in `[effects]` fails compilation under enforcement. Runtime dispatch
+    also raises `Bloccs.Effects.Denied` for an unbound capability.
   - **Capability linting** (`Bloccs.Node.EffectLint`) — a node body that reaches
     the world outside the declared-capability facade (direct `File.write!`,
     `System.cmd`, `Req.get`, `spawn`, dynamic dispatch, …) is a **compile error**,
@@ -121,13 +121,14 @@ defmodule Bloccs.Node do
         bodies = clauses(env.module, [{ref.function, ref.arity}], MapSet.new(), [])
         declared = Bloccs.Manifest.Effects.declared(manifest.effects)
 
-        if kind == :effect_shell and (manifest.lint == nil or manifest.lint.enforce) do
-          for axis <- @known_effect_axes -- declared, effect_axis_referenced?(bodies, axis) do
-            raise CompileError,
-              file: env.file,
-              description: "effect #{axis} not declared in [effects]"
+        _ =
+          if kind == :effect_shell and (manifest.lint == nil or manifest.lint.enforce) do
+            for axis <- @known_effect_axes -- declared, effect_axis_referenced?(bodies, axis) do
+              raise CompileError,
+                file: env.file,
+                description: "effect #{axis} not declared in [effects]"
+            end
           end
-        end
 
         Bloccs.Node.EffectLint.lint(env, kind, bodies, manifest.lint, declared)
       end

@@ -17,7 +17,7 @@ defmodule Bloccs.Node.EffectLint do
   1. the effect facade (`Bloccs.Effects.HTTP/DB/Time/Random`) — `effect_shell`
      only; `pure_core` must be side-effect-free, so the facade is rejected there;
   2. a curated, known-pure stdlib module (`Enum`, `Map`, `String`, `Date`, …);
-  3. `Application` for read-only config (its mutators are denied);
+  3. explicit configuration through `ctx.config` (ambient application reads are denied);
   4. a module in this node's own OTP application (resolves local helpers), or
      sharing the node module's top-level namespace;
   5. a module explicitly listed in the manifest's `[lint] allow`.
@@ -60,6 +60,7 @@ defmodule Bloccs.Node.EffectLint do
                  Map,
                  List,
                  String,
+                 String.Chars,
                  Integer,
                  Float,
                  Keyword,
@@ -93,8 +94,6 @@ defmodule Bloccs.Node.EffectLint do
                  :maps
                ])
 
-  # Allowed, but read-only — mutators are listed in @deny_funs.
-  @config_modules MapSet.new([])
   @pure_bifs ~w(+ - * / =:= == =/= /= < > =< >= ++ -- andalso orelse not and or xor is_atom is_binary is_bitstring is_boolean is_float is_function is_integer is_list is_map is_map_key is_number is_tuple is_pid is_port is_reference hd tl length tuple_size map_size byte_size bit_size element setelement abs min max rem div band bor bxor bnot bsl bsr bnot error raise throw iolist_size iolist_to_binary binary_part integer_to_binary binary_to_integer atom_to_binary binary_to_float float_to_binary tuple_to_list list_to_tuple list_to_binary binary_to_list trunc round floor ceil map_get phash2)a
   @axes %{
     Bloccs.Effects.HTTP => :http,
@@ -237,6 +236,10 @@ defmodule Bloccs.Node.EffectLint do
 
   # ---- walker ----
 
+  @doc false
+  def context_field?(key),
+    do: key in [:effects, :config, :received_at, :meta, :http, :db, :time, :random, :log]
+
   defp scan(body, ctx) do
     {_ast, acc} = Macro.prewalk(body, [], fn node, acc -> {node, check(node, ctx) ++ acc} end)
     acc
@@ -260,10 +263,13 @@ defmodule Bloccs.Node.EffectLint do
   # `ctx.effects.http` is a no-paren property access (args == [] and no_parens),
   # which is data, not a dispatch, so it is left alone.
   defp check({{:., _, [_head, fun]}, meta, args}, _ctx) when is_atom(fun) do
-    if args == [] and Keyword.get(meta, :no_parens) == true do
+    if args == [] and Keyword.get(meta, :no_parens) == true and context_field?(fun) do
       []
     else
-      [{line(meta), "dynamic dispatch on a computed module is not statically analyzable"}]
+      [
+        {line(meta),
+         "dynamic dispatch on a computed module is not statically analyzable. Use Map.fetch!/2 for payload fields"}
+      ]
     end
   end
 
@@ -299,7 +305,7 @@ defmodule Bloccs.Node.EffectLint do
   @doc """
   Classify a single call target `module.fun` under `ctx` (`%{kind, app, ns,
   allow}`). Shared by the intraprocedural walker (this module) and the transitive
-  call-graph pass (`Bloccs.Lint.Transitive`).
+  call-graph pass (Bloccs.Lint.Transitive).
 
   - `:ok` — permitted and terminal (facade, pure stdlib, config, explicit allow,
     exception callback).
@@ -345,9 +351,6 @@ defmodule Bloccs.Node.EffectLint do
         {:deny, "#{inspect(module)}.#{fun}: #{Map.fetch!(@deny_modules, module)}"}
 
       MapSet.member?(@pure_stdlib, module) ->
-        :ok
-
-      MapSet.member?(@config_modules, module) ->
         :ok
 
       same_app?(module, ctx) or same_namespace?(module, ctx) ->

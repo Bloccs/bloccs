@@ -16,6 +16,13 @@ defmodule Bloccs.ValidatorTest do
     [ports.out]
     #{out_port} = { schema = "#{out_schema}" }
 
+    [schemas."A@1"]
+    [schemas."B@1"]
+    [schemas."C@1"]
+    [schemas."D@1"]
+    [schemas."X@1"]
+    [schemas."Y@1"]
+    [schemas."Z@1"]
     [effects]
 
     [contract]
@@ -55,6 +62,13 @@ defmodule Bloccs.ValidatorTest do
       [ports.out]
       o = { schema = "Z@1" }
 
+      [schemas."A@1"]
+      [schemas."B@1"]
+      [schemas."C@1"]
+      [schemas."D@1"]
+      [schemas."X@1"]
+      [schemas."Y@1"]
+      [schemas."Z@1"]
       [effects]
 
       [contract]
@@ -82,6 +96,13 @@ defmodule Bloccs.ValidatorTest do
       [ports.out]
       o = { schema = "Y@1" }
 
+      [schemas."A@1"]
+      [schemas."B@1"]
+      [schemas."C@1"]
+      [schemas."D@1"]
+      [schemas."X@1"]
+      [schemas."Y@1"]
+      [schemas."Z@1"]
       [effects]
 
       #{batch_block}
@@ -144,6 +165,13 @@ defmodule Bloccs.ValidatorTest do
       joined     = { schema = "C@1" }
       deadletter = { schema = "D@1" }
 
+      [schemas."A@1"]
+      [schemas."B@1"]
+      [schemas."C@1"]
+      [schemas."D@1"]
+      [schemas."X@1"]
+      [schemas."Y@1"]
+      [schemas."Z@1"]
       [effects]
 
       #{join_block}

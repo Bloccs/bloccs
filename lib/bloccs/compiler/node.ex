@@ -58,6 +58,10 @@ defmodule Bloccs.Compiler.Node do
 
   # ---------------- rendering ----------------
 
+  @doc false
+  def filenames(%NetworkNode{manifest: %Node{join: nil}} = nn), do: ["#{nn.local_id}.ex"]
+  def filenames(nn), do: for({port, _} <- nn.manifest.ports_in, do: "#{nn.local_id}__#{port}.ex")
+
   defp render_all(%NetworkNode{manifest: %Node{join: nil}} = nn, network) do
     [{"#{nn.local_id}.ex", render_simple(nn, network)}]
   end
@@ -89,7 +93,7 @@ defmodule Bloccs.Compiler.Node do
       rate: manifest.rate,
       concurrency: Map.get(network.deploy.concurrency, nn.local_id, 1),
       handle_message_call: handle_message_call,
-      batchers_opt: batchers_opt(batch),
+      batchers_opt: batchers_opt(batch, Map.get(network.deploy.concurrency, nn.local_id, 1)),
       handle_batch_def: handle_batch_def(batch)
     })
   end
@@ -120,11 +124,22 @@ defmodule Bloccs.Compiler.Node do
     |> inspect(limit: :infinity, printable_limit: :infinity)
   end
 
+  # A node with generic ports is bound per use, so its pipeline must carry the
+  # ports resolved for THIS network node, not the unbound ones in the module.
+  defp manifest_expr(%Node{ports_in: i, ports_out: o}) do
+    if Enum.any?(Map.values(i), & &1.requires) do
+      "%{@impl_module.__bloccs_manifest__() | ports_in: #{inspect(i, limit: :infinity)}, " <>
+        "ports_out: #{inspect(o, limit: :infinity)}}"
+    else
+      "@impl_module.__bloccs_manifest__()"
+    end
+  end
+
   defp render_pipeline(p) do
     manifest = p.nn.manifest
 
     producer_opts =
-      "[name: #{inspect(p.producer_name)}, buffer: #{inspect(p.buffer)}" <>
+      "[name: #{inspect(p.producer_name)}, network: #{inspect(net_atom(p.network))}, node: #{inspect(p.nn.local_id)}, buffer: #{inspect(p.buffer)}" <>
         if(p.delay, do: ", delay: #{inspect(p.delay)}]", else: "]")
 
     rate_limiting_opt =
@@ -178,7 +193,7 @@ defmodule Bloccs.Compiler.Node do
     #{p.handle_batch_def}
       defp config do
         %Bloccs.Runtime.Config{
-          manifest: @impl_module.__bloccs_manifest__(),
+          manifest: #{manifest_expr(manifest)},
           network_id: @network_id,
           local_id: @local_id,
           in_port: @in_port,
@@ -192,10 +207,10 @@ defmodule Bloccs.Compiler.Node do
 
   # Broadway `batchers:` option, emitted only for aggregate (`[batch]`) nodes.
   # Aligns at the 6-space indent of the other start_link keyword args.
-  defp batchers_opt(nil), do: ""
+  defp batchers_opt(nil, _), do: ""
 
-  defp batchers_opt(%{size: size, timeout_ms: timeout}) do
-    ",\n      batchers: [default: [batch_size: #{inspect(size || 100)}, batch_timeout: #{inspect(timeout || 1000)}]]"
+  defp batchers_opt(%{size: size, timeout_ms: timeout}, concurrency) do
+    ",\n      batchers: [default: [concurrency: #{inspect(concurrency)}, batch_size: #{inspect(size || 100)}, batch_timeout: #{inspect(timeout || 1000)}]]"
   end
 
   # `handle_batch/4`, emitted only for aggregate nodes. Indented for the 2-space

@@ -49,7 +49,12 @@ defmodule Bloccs.Introspect do
   def producers(network_id) do
     case network(network_id) do
       {:ok, %Network{nodes: nodes}} ->
-        for node <- nodes, port <- node.ports_in do
+        for node <- nodes,
+            port <-
+              if(node.ports_in == [] and node.kind == :source,
+                do: [%{name: :default}],
+                else: node.ports_in
+              ) do
           name = Router.producer_name(network_id, node.id, port.name)
           %{node: node.id, port: port.name, name: name, alive?: registered?(name)}
         end
@@ -146,6 +151,7 @@ defmodule Bloccs.Introspect do
 
   # pure_core / effect_shell are `@enforce_keys` mfa_refs, so the ref is always
   # present (no nil clause — dialyzer proves it unreachable).
+  defp ref(nil), do: nil
   defp ref(%{module: m, function: f, arity: a}), do: "#{inspect(m)}.#{f}/#{a}"
 
   # Primitive configuration declared on the node ([batch]/[join]/[rate]/[delay]).

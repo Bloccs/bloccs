@@ -68,11 +68,18 @@ defmodule Bloccs.Parser do
   defp do_parse_network(path, visited) do
     with {:ok, text} <- read(path),
          {:ok, map} <- decode(text, path) do
-      cast_network(map, path, MapSet.put(visited, Path.expand(path)))
+      cast_network(map, path, MapSet.put(visited, identity(path)))
     end
   end
 
   # ---------------- internal ----------------
+
+  defp identity(path) do
+    case File.stat(path) do
+      {:ok, %{inode: ino, major_device: dev}} when ino != 0 -> {dev, ino}
+      _ -> Path.expand(path)
+    end
+  end
 
   defp read(path) do
     case File.read(path) do
@@ -283,7 +290,8 @@ defmodule Bloccs.Parser do
          %Port{
            name: String.to_atom(name),
            schema: schema,
-           buffer: Map.get(opts, "buffer")
+           buffer: Map.get(opts, "buffer"),
+           requires: Map.get(opts, "requires")
          }}
 
       _ ->
@@ -569,20 +577,27 @@ defmodule Bloccs.Parser do
         expose_errors ++ expose_rewrite_errors ++ sup_errors ++ deploy_errors ++ schema_errors
 
     if errors == [] do
-      {:ok,
-       %Network{
-         path: path,
-         id: meta["id"],
-         version: meta["version"],
-         runtime: Map.get(meta, "runtime", "beam"),
-         nodes: nodes,
-         edges: rewritten_edges ++ sub_edges,
-         expose: expose,
-         supervision: sup,
-         deploy: deploy,
-         schemas: schemas,
-         subgraph_schemas: subgraph_schemas
-       }}
+      network = %Network{
+        path: path,
+        id: meta["id"],
+        version: meta["version"],
+        runtime: Map.get(meta, "runtime", "beam"),
+        nodes: nodes,
+        edges: rewritten_edges ++ sub_edges,
+        expose: expose,
+        supervision: sup,
+        deploy: deploy,
+        schemas: schemas,
+        subgraph_schemas: subgraph_schemas
+      }
+
+      # Bind every generic (`$T`) port to the concrete schema wired into it, the
+      # same way subgraphs are flattened: at parse time, so the validator and
+      # compiler only ever see concrete ports.
+      case Bloccs.Generics.resolve(network) do
+        {:ok, resolved} -> {:ok, resolved}
+        {:error, msgs} -> {:error, Enum.map(msgs, &err(path, "[[edges]]", &1))}
+      end
     else
       {:error, errors}
     end
@@ -636,6 +651,9 @@ defmodule Bloccs.Parser do
     end)
   end
 
+  defp cast_one_network_node(id, %{"config" => v}, _, path, _) when not is_map(v),
+    do: {:error, [err(path, "[nodes].#{id}", "expected a config table")]}
+
   defp cast_one_network_node(
          local_id,
          %{"use" => use_path} = spec,
@@ -667,7 +685,7 @@ defmodule Bloccs.Parser do
                )
              ]}
 
-          MapSet.member?(visited, Path.expand(resolved)) ->
+          MapSet.member?(visited, identity(resolved)) ->
             {:error,
              [
                err(
@@ -712,10 +730,16 @@ defmodule Bloccs.Parser do
   # Flatten a sub-network into namespaced leaf nodes + edges, and a resolution
   # map from the subgraph's exposed ports to its (namespaced) internal endpoints.
   defp expand_subgraph(local_id, net_map, resolved, network_path, visited) do
-    case cast_network(net_map, resolved, MapSet.put(visited, Path.expand(resolved))) do
+    case cast_network(net_map, resolved, MapSet.put(visited, identity(resolved))) do
       {:ok, sub} ->
         case check_expose_targets(sub, network_path, local_id) do
           [] ->
+            if map_size(sub.deploy.concurrency) > 0 or Map.has_key?(net_map, "supervision"),
+              do:
+                IO.warn(
+                  "#{resolved}: nested deployment and supervision settings are ignored when flattened"
+                )
+
             ns_nodes =
               Map.new(sub.nodes, fn {id, nn} ->
                 nsid = ns_id(local_id, id)
@@ -743,7 +767,7 @@ defmodule Bloccs.Parser do
     end
   end
 
-  # The subgraph must expose at least one in *and* one out, and every exposed
+  # The subgraph must expose at least one port, and every exposed
   # endpoint must reference a real internal node port.
   defp check_expose_targets(%Network{} = sub, network_path, local_id) do
     in_errs = expose_target_errors(sub, sub.expose.in, :ports_in, network_path, local_id, "in")
@@ -752,16 +776,9 @@ defmodule Bloccs.Parser do
       expose_target_errors(sub, sub.expose.out, :ports_out, network_path, local_id, "out")
 
     empties =
-      cond do
-        map_size(sub.expose.in) == 0 ->
-          [err(network_path, "[nodes].#{local_id}", "subgraph exposes no [expose.in] ports")]
-
-        map_size(sub.expose.out) == 0 ->
-          [err(network_path, "[nodes].#{local_id}", "subgraph exposes no [expose.out] ports")]
-
-        true ->
-          []
-      end
+      if map_size(sub.expose.in) == 0 and map_size(sub.expose.out) == 0,
+        do: [err(network_path, "[nodes].#{local_id}", "subgraph exposes no ports")],
+        else: []
 
     empties ++ in_errs ++ out_errs
   end
@@ -868,7 +885,8 @@ defmodule Bloccs.Parser do
   end
 
   # Classify a referenced manifest file as a node or network by its top-level table.
-  defp classify_manifest(path) do
+  @doc false
+  def classify_manifest(path) do
     with {:ok, text} <- read(path),
          {:ok, map} <- decode(text, path) do
       cond do
@@ -1026,6 +1044,9 @@ defmodule Bloccs.Parser do
 
   defp cast_strategy_field(nil), do: {:ok, :one_for_one}
   defp cast_strategy_field(s), do: Supervision.cast_strategy(s)
+
+  defp cast_deploy(%{"placement" => _}, path),
+    do: {%{concurrency: %{}, placement: nil}, [err(path, "[deploy]", "placement is unsupported")]}
 
   defp cast_deploy(map, network_path) when is_map(map) do
     case Map.get(map, "concurrency", %{}) do

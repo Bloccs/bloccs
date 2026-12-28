@@ -13,7 +13,7 @@ defmodule Tour.Nodes.Classify do
 
   @spec execute(map(), Bloccs.Context.t()) :: {:emit, atom(), map()}
   def execute(message, _ctx) do
-    if String.length(message.text) <= @max_ok_length do
+    if String.length(Map.fetch!(message, :text)) <= @max_ok_length do
       {:emit, :ok, message}
     else
       {:emit, :flagged, message}

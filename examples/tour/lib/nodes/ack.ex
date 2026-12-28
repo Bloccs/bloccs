@@ -7,5 +7,6 @@ defmodule Tour.Nodes.Ack do
   def transform(message, _ctx), do: {:ok, message}
 
   @spec execute(map(), Bloccs.Context.t()) :: {:emit, atom(), map()}
-  def execute(message, _ctx), do: {:emit, :acked, %{id: message.id, outcome: "acked"}}
+  def execute(message, _ctx),
+    do: {:emit, :acked, %{id: Map.fetch!(message, :id), outcome: "acked"}}
 end

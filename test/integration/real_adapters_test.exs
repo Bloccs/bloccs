@@ -18,7 +18,7 @@ defmodule Bloccs.Integration.RealAdaptersTest do
   defmodule StubRepo do
     def insert_all(source, entries, _opts) do
       send(Application.get_env(:bloccs, :real_test_pid), {:db_insert, source, entries})
-      {length(entries), nil}
+      {length(entries), [%{id: 1}]}
     end
   end
 
@@ -40,7 +40,7 @@ defmodule Bloccs.Integration.RealAdaptersTest do
     )
 
     Application.put_env(:bloccs, Bloccs.Effects.HTTP.Req, req_options: [adapter: adapter])
-    Application.put_env(:bloccs, Bloccs.Effects.DB.Ecto, repo: StubRepo)
+    Application.put_env(:bloccs, Bloccs.Effects.DB.Ecto, repo: StubRepo, returning: [:id])
     Application.put_env(:bloccs, :real_test_pid, self())
 
     on_exit(fn ->

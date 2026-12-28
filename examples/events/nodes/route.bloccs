@@ -19,3 +19,9 @@ unknown = { schema = "EnrichedEvent@1" }
 [contract]
 pure_core    = "Events.Nodes.Route.transform/2"
 effect_shell = "Events.Nodes.Route.execute/2"
+
+[schemas."EnrichedEvent@1"]
+id = "string"
+type = "string"
+payload = "map"
+enrichment = "map"

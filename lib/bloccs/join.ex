@@ -65,9 +65,11 @@ defmodule Bloccs.Join do
   @spec arrive(scope(), atom(), map(), Bloccs.Lineage.t() | nil) ::
           {:complete, %{atom() => map()}, [Bloccs.Lineage.t()]}
           | :partial
-          | {:error, :no_config | :no_key}
+          | {:error, :no_config | :no_key | :duplicate_port | :full}
   def arrive(scope, port, payload, lineage \\ nil),
     do: GenServer.call(__MODULE__, {:arrive, scope, port, payload, lineage})
+
+  def unregister(network), do: GenServer.cast(__MODULE__, {:unregister, network})
 
   @doc "Force a sweep synchronously (deadletter/drop expired partials). Test helper."
   @spec sweep_now() :: :ok
@@ -83,12 +85,14 @@ defmodule Bloccs.Join do
   def init(_opts) do
     table = :ets.new(@table, [:set, :named_table, :public, read_concurrency: true])
     schedule_sweep()
-    {:ok, %{table: table, configs: %{}}}
+    {:ok, %{table: table, configs: :persistent_term.get({__MODULE__, :configs}, %{})}}
   end
 
   @impl true
   def handle_call({:register, scope, config}, _from, state) do
-    {:reply, :ok, %{state | configs: Map.put(state.configs, scope, config)}}
+    configs = Map.put(state.configs, scope, %{config | timeout_ms: config.timeout_ms || 60_000})
+    :persistent_term.put({__MODULE__, :configs}, configs)
+    {:reply, :ok, %{state | configs: configs}}
   end
 
   def handle_call({:arrive, scope, port, payload, lineage}, _from, state) do
@@ -112,6 +116,14 @@ defmodule Bloccs.Join do
   end
 
   @impl true
+  def handle_cast({:unregister, network}, state) do
+    configs = Map.reject(state.configs, fn {{net, _}, _} -> net == network end)
+    :persistent_term.put({__MODULE__, :configs}, configs)
+    :ets.match_delete(@table, {{{network, :_}, :_}, :_})
+    {:noreply, %{state | configs: configs}}
+  end
+
+  @impl true
   def handle_info(:sweep, state) do
     sweep(state)
     schedule_sweep()
@@ -120,30 +132,51 @@ defmodule Bloccs.Join do
 
   # ---------------- correlation ----------------
 
-  defp do_arrive(scope, port, payload, lineage, %{on: on, required: required}) do
+  defp do_arrive(scope, port, payload, lineage, %{on: on, required: required} = config) do
     case fetch_field(payload, on) do
       :none ->
         {:error, :no_key}
 
       {:ok, key} ->
-        %{ports: cur_ports, lineages: cur_lineages} = current_row(scope, key)
+        %{ports: cur_ports, lineages: cur_lineages, ts: ts} = current_row(scope, key, config)
         ports = Map.put(cur_ports, port, payload)
         lineages = Map.put(cur_lineages, port, lineage)
 
-        if MapSet.subset?(required, MapSet.new(Map.keys(ports))) do
-          :ets.delete(@table, {scope, key})
-          {:complete, ports, lineages |> Map.values() |> Enum.reject(&is_nil/1)}
-        else
-          :ets.insert(@table, {{scope, key}, %{ports: ports, lineages: lineages, ts: now_ms()}})
-          :partial
+        cond do
+          is_nil(key) ->
+            {:error, :no_key}
+
+          Map.has_key?(cur_ports, port) ->
+            {:error, :duplicate_port}
+
+          map_size(cur_ports) == 0 and
+              :ets.info(@table, :size) >= Application.get_env(:bloccs, :join_max_entries, 10_000) ->
+            {:error, :full}
+
+          MapSet.subset?(required, MapSet.new(Map.keys(ports))) ->
+            :ets.delete(@table, {scope, key})
+            {:complete, ports, lineages |> Map.values() |> Enum.reject(&is_nil/1)}
+
+          true ->
+            :ets.insert(@table, {{scope, key}, %{ports: ports, lineages: lineages, ts: ts}})
+            :partial
         end
     end
   end
 
-  defp current_row(scope, key) do
+  defp current_row(scope, key, config) do
     case :ets.lookup(@table, {scope, key}) do
-      [{_, %{ports: ports} = row}] -> %{ports: ports, lineages: Map.get(row, :lineages, %{})}
-      [] -> %{ports: %{}, lineages: %{}}
+      [{_, %{ports: ports} = row}] ->
+        if now_ms() - row.ts >= config.timeout_ms do
+          :ets.delete(@table, {scope, key})
+          expire(scope, key, ports, row.lineages, config)
+          %{ports: %{}, lineages: %{}, ts: now_ms()}
+        else
+          row
+        end
+
+      [] ->
+        %{ports: %{}, lineages: %{}, ts: now_ms()}
     end
   end
 
@@ -152,7 +185,14 @@ defmodule Bloccs.Join do
   defp sweep(%{configs: configs}) do
     now = now_ms()
 
-    :ets.tab2list(@table)
+    Stream.resource(
+      fn -> :ets.select(@table, [{:_, [], [:"$_"]}], 256) end,
+      fn
+        :"$end_of_table" -> {:halt, nil}
+        {rows, cont} -> {rows, :ets.select(cont)}
+      end,
+      fn _ -> :ok end
+    )
     |> Enum.each(fn {{scope, key}, %{ports: ports, ts: ts} = row} ->
       with {:ok, %{timeout_ms: t} = config} when is_integer(t) <- Map.fetch(configs, scope),
            true <- now - ts > t do
@@ -181,8 +221,36 @@ defmodule Bloccs.Join do
 
     # The dead-lettered partial's parents are whichever arrivals did show up.
     ctx = lineages |> Map.values() |> Enum.reject(&is_nil/1) |> Bloccs.Lineage.merge()
-    _ = Router.dispatch(network, node, port, envelope, ctx)
-    :ok
+
+    result =
+      Task.Supervisor.start_child(Bloccs.TimeoutSupervisor, fn ->
+        case Router.dispatch(network, node, port, envelope, ctx, 1000) do
+          :ok ->
+            :ok
+
+          {:error, failures} ->
+            :telemetry.execute(
+              [:bloccs, :join, :deadletter_failed],
+              %{count: length(failures)},
+              %{
+                network: network,
+                node: node
+              }
+            )
+        end
+      end)
+
+    case result do
+      {:ok, _} ->
+        :ok
+
+      {:error, reason} ->
+        :telemetry.execute([:bloccs, :join, :deadletter_failed], %{count: 1}, %{
+          network: network,
+          node: node,
+          reason: reason
+        })
+    end
   end
 
   # Payloads may carry string or atom keys; try the declared field both ways.

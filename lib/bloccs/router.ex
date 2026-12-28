@@ -82,7 +82,7 @@ defmodule Bloccs.Router do
 
   @spec dispatch(atom(), atom(), atom(), term(), Bloccs.Lineage.ctx()) ::
           :ok | {:error, [{endpoint(), :no_producer | {:error, :timeout}}]}
-  def dispatch(network_id, from_node, from_port, payload, ctx) do
+  def dispatch(network_id, from_node, from_port, payload, ctx, timeout \\ :infinity) do
     case :persistent_term.get(edges_key(network_id), :missing) do
       :missing ->
         # No edge table at all is a wiring/lifecycle bug (dispatch before
@@ -105,11 +105,11 @@ defmodule Bloccs.Router do
 
       table ->
         targets = Map.get(table, {from_node, from_port}, [])
-        do_dispatch(network_id, from_node, from_port, payload, ctx, targets)
+        do_dispatch(network_id, from_node, from_port, payload, ctx, targets, timeout)
     end
   end
 
-  defp do_dispatch(network_id, from_node, from_port, payload, ctx, targets) do
+  defp do_dispatch(network_id, from_node, from_port, payload, ctx, targets, timeout) do
     # One emitted message, possibly delivered to several edges: mint its lineage
     # once and carry it to every downstream producer (shared msg_id == one emit).
     lineage = Bloccs.Lineage.stamp(ctx)
@@ -138,7 +138,7 @@ defmodule Bloccs.Router do
       Enum.reduce(targets, [], fn {to_node, to_port} = target, acc ->
         producer = producer_name(network_id, to_node, to_port)
 
-        case Bloccs.Producer.push(producer, payload, meta) do
+        case Bloccs.Producer.push(producer, payload, meta, timeout) do
           :ok ->
             acc
 
@@ -213,12 +213,29 @@ defmodule Bloccs.Router do
 
   @impl true
   def init(_opts) do
-    :ets.new(__MODULE__, [:named_table, :protected, read_concurrency: true])
-    {:ok, %{}}
+    __MODULE__ = :ets.new(__MODULE__, [:named_table, :protected, read_concurrency: true])
+
+    owners =
+      for entry <- Bloccs.Discovery.list(),
+          into: %{},
+          do: {{:owner, entry.network_id}, Process.monitor(entry.pid)}
+
+    {:ok, owners}
   end
 
   @impl true
-  def handle_call({:register, network_id, edges}, _from, state) do
+  def handle_call({:register, network_id, edges}, {caller, _}, state) do
+    state =
+      case Bloccs.Discovery.lookup(network_id) do
+        {:ok, %{pid: ^caller}} ->
+          key = {:owner, network_id}
+          if old = state[key], do: Process.demonitor(old, [:flush])
+          Map.put(state, key, Process.monitor(caller))
+
+        _ ->
+          state
+      end
+
     table = build_table(edges)
 
     # Writes still serialize through this process (registration order stays
@@ -242,6 +259,22 @@ defmodule Bloccs.Router do
   @impl true
   def handle_info({:DOWN, ref, :process, _, _}, state) do
     case Enum.find(state, fn {_, r} -> r == ref end) do
+      {{:owner, id} = key, _} ->
+        unregister(id)
+        Bloccs.Join.unregister(id)
+
+        remaining =
+          Map.reject(state, fn
+            {{^id, _, _} = sink, monitor} ->
+              Process.demonitor(monitor, [:flush])
+              :ets.delete(__MODULE__, sink)
+
+            _ ->
+              false
+          end)
+
+        {:noreply, Map.delete(remaining, key)}
+
       {key, _} ->
         :ets.delete(__MODULE__, key)
         {:noreply, Map.delete(state, key)}

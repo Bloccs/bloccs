@@ -69,6 +69,10 @@ defmodule Bloccs.Effects.DB.Ecto do
   @impl true
   def new(%{allow: allow}) do
     cfg = Application.get_env(:bloccs, __MODULE__, [])
+
+    if cfg[:repo] && not Code.ensure_loaded?(cfg[:repo]),
+      do: raise(ArgumentError, "repo unavailable")
+
     %__MODULE__{allow: allow, repo: cfg[:repo], returning: cfg[:returning]}
   end
 
@@ -77,7 +81,7 @@ defmodule Bloccs.Effects.DB.Ecto do
   # would be an injection vector. Anything that isn't a bare SQL identifier is
   # denied before any SQL is built. Must run OUTSIDE the do_* helpers: their
   # rescue clauses would swallow the Denied into an {:error, _} tuple.
-  @identifier ~r/^[A-Za-z_][A-Za-z0-9_]*$/
+  @identifier ~r/^[A-Za-z_][A-Za-z0-9_]*\z/
 
   defp check_identifiers!(names) do
     Enum.each(names, fn name ->
@@ -115,6 +119,17 @@ defmodule Bloccs.Effects.DB.Ecto do
   end
 
   defp do_insert(repo, table, row, returning) do
+    returning =
+      if is_map(returning),
+        do: Map.get(returning, to_string(table), Map.get(returning, table)),
+        else: returning
+
+    row =
+      Map.new(row, fn
+        {k, v} when is_binary(k) -> {String.to_existing_atom(k), v}
+        pair -> pair
+      end)
+
     opts = if returning, do: [returning: returning], else: []
 
     case repo.insert_all(to_string(table), [row], opts) do
@@ -128,6 +143,7 @@ defmodule Bloccs.Effects.DB.Ecto do
   @impl true
   def get(%__MODULE__{} = cap, table, id), do: one(cap, table, %{"id" => id})
 
+  def all(cap, table, filter, opts), do: read(cap, table, filter, opts)
   @impl true
   def all(%__MODULE__{} = cap, table, filter), do: read(cap, table, filter, :all)
 
@@ -164,7 +180,30 @@ defmodule Bloccs.Effects.DB.Ecto do
   defp do_read(repo, table, filter, mode) do
     {where, params} = build_where(repo, filter)
     # `:one` fetches up to two rows so the facade can flag a multi-row match.
-    limit = if mode == :one, do: " LIMIT 2", else: ""
+    opts =
+      case mode do
+        :one -> [limit: 2]
+        :all -> []
+        list -> Keyword.validate!(list, [:limit, :order_by])
+      end
+
+    order =
+      case opts[:order_by] do
+        nil ->
+          ""
+
+        {field, dir} when dir in [:asc, :desc] ->
+          check_identifiers!([field])
+          ~s( ORDER BY "#{field}" #{String.upcase(to_string(dir))})
+      end
+
+    limit =
+      order <>
+        case opts[:limit] do
+          nil -> ""
+          n when is_integer(n) and n > 0 -> " LIMIT #{n}"
+        end
+
     sql = ~s(SELECT * FROM "#{table}"#{where}#{limit})
 
     %{columns: cols, rows: rows} = repo.query!(sql, params)
@@ -176,14 +215,14 @@ defmodule Bloccs.Effects.DB.Ecto do
   defp build_where(_repo, filter) when map_size(filter) == 0, do: {"", []}
 
   defp build_where(repo, filter) do
-    entries = Enum.to_list(filter)
+    {non_null, nulls} = Enum.split_with(filter, fn {_, v} -> not is_nil(v) end)
 
-    clauses =
-      entries
-      |> Enum.with_index(1)
-      |> Enum.map(fn {{col, _v}, i} -> ~s("#{col}" = #{placeholder(repo, i)}) end)
+    comparisons =
+      for {{col, _}, i} <- Enum.with_index(non_null, 1),
+          do: ~s("#{col}" = #{placeholder(repo, i)})
 
-    {" WHERE " <> Enum.join(clauses, " AND "), Enum.map(entries, &elem(&1, 1))}
+    is_null = for {col, _} <- nulls, do: ~s("#{col}" IS NULL)
+    {" WHERE " <> Enum.join(comparisons ++ is_null, " AND "), Enum.map(non_null, &elem(&1, 1))}
   end
 
   @impl true
@@ -197,7 +236,10 @@ defmodule Bloccs.Effects.DB.Ecto do
 
       true ->
         check_identifiers!([table | Enum.map(changes, fn {col, _} -> col end)])
-        do_update(repo, table, id, changes)
+
+        if map_size(changes) == 0,
+          do: {:error, :empty_update},
+          else: do_update(repo, table, id, changes)
     end
   end
 
@@ -217,6 +259,9 @@ defmodule Bloccs.Effects.DB.Ecto do
   end
 
   @impl true
+  def transaction(%__MODULE__{allow: []}, _),
+    do: Effects.deny!(:db, "transaction requires a scope")
+
   def transaction(%__MODULE__{repo: nil}, _fun_or_ops), do: deny_no_repo()
 
   def transaction(%__MODULE__{repo: repo} = cap, fun_or_ops) do
@@ -226,6 +271,9 @@ defmodule Bloccs.Effects.DB.Ecto do
         {:error, reason} -> repo.rollback(reason)
       end
     end)
+  rescue
+    e in Bloccs.Effects.Denied -> reraise e, __STACKTRACE__
+    e -> {:error, e}
   end
 
   defp do_update(repo, table, id, changes) do

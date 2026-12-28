@@ -19,13 +19,8 @@ defmodule Bloccs.Pipeline do
   Validate a payload entering `port` against the schema declared on that
   port in the node's manifest.
 
-  - Returns `:ok` if validation is disabled (`config :bloccs, :validate_inbound, false`),
-    if the port has no schema, or if the schema is neither declared in a
-    manifest (`schemas`) nor registered.
-  - Returns `{:error, reason}` if the payload doesn't match.
-
-  v0.1 only validates inbound. Outbound payloads are validated implicitly
-  when they reach the next node's inbound check.
+  Missing schemas fail closed by default. A source without in-ports accepts
+  its initial payload on the synthetic default port.
   """
   @spec validate_inbound(Node.t(), atom(), term(), Bloccs.Manifest.Schemas.t()) ::
           :ok | {:error, validation_error()}
@@ -42,6 +37,22 @@ defmodule Bloccs.Pipeline do
   def enabled? do
     Application.get_env(:bloccs, :validate_inbound, true)
   end
+
+  def validate_outbound(%Node{ports_out: ports}, emits, schemas) do
+    Enum.reduce_while(emits, :ok, fn {port, payload}, _ ->
+      with {:ok, p} <- fetch_port(ports, port),
+           :ok <- ensure_map(payload),
+           :ok <- check_against_schema(p.schema, payload, schemas) do
+        {:cont, :ok}
+      else
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp do_validate(%Node{kind: :source, ports_in: ports}, :default, _, _)
+       when map_size(ports) == 0,
+       do: :ok
 
   defp do_validate(%Node{ports_in: ports}, port, payload, schemas) do
     with {:ok, %Port{schema: schema}} <- fetch_port(ports, port),
@@ -73,9 +84,6 @@ defmodule Bloccs.Pipeline do
 
     case resolver.(schema) do
       :error ->
-        # Named by the manifest but neither declared nor registered. The
-        # default is fail-soft: the pipeline keeps moving. Opt into strict
-        # validation with `config :bloccs, :require_schemas, true`.
         if require_schemas?() do
           {:error, {:schema_mismatch, schema, ["schema not registered"]}}
         else
@@ -91,6 +99,6 @@ defmodule Bloccs.Pipeline do
   end
 
   defp require_schemas? do
-    Application.get_env(:bloccs, :require_schemas, false)
+    Application.get_env(:bloccs, :require_schemas, true)
   end
 end

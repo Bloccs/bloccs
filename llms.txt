@@ -11,13 +11,17 @@ a CMS, or a visual editor. It targets backend dataflow — ingest → validate �
 enrich → branch → persist/notify — expressed as a declared, machine-checked graph
 instead of hand-wired Broadway pipelines.
 
+## Upgrading to 0.14
+
+Declare schemas in TOML. The compiler checks embedded manifests, and the runtime validates emitted ports and payloads before delivery. The AST linter rejects undeclared effects. Run `mix bloccs.lint` for transitive BEAM checks. The dashboard flags lint exceptions. See the [migration guide](guides/hardening.md) for the new defaults and OTP release setup.
+
 ## What it gives you over hand-wired Broadway
 
 - **Typed edges**: every connection carries a versioned schema (`Name@N`); a graph
   whose ports don't match is rejected at validation time, before it runs.
-- **Capability-scoped effects**: a node may only touch HTTP / DB / Time / Random
-  through effects it declared in its manifest. An undeclared host or axis is
-  refused at runtime and warned at compile time.
+- **Capability-scoped effects**: a node may only touch HTTP / DB / Time / Random / Log
+  through effects it declared in its manifest. Enforced lint rejects undeclared axes.
+  Runtime checks reject invalid handles and out-of-scope calls.
 - **Reviewable output**: the compiler emits the Broadway/OTP supervision tree as
   real `.ex` source you read and `git diff` — the manifest is the artifact you
   review, not the generated glue.
@@ -69,7 +73,7 @@ instead of hand-wired Broadway pipelines.
 
 ```elixir
 def deps do
-  [{:bloccs, "~> 0.9"}]
+  [{:bloccs, "~> 0.14.0"}]
 end
 ```
 
