@@ -85,14 +85,14 @@ defmodule Bloccs.PipelineTest do
     end
   end
 
-  describe "validate_inbound/3 — soft-fail on unregistered schemas (default)" do
+  describe "validate_inbound/3 — missing schema policy" do
     test "returns :ok when the declared schema isn't registered", %{manifest: m} do
-      # ValidatorReq@1 not registered in this test.
+      Application.put_env(:bloccs, :require_schemas, false)
       assert :ok = Pipeline.validate_inbound(m, :inbound, %{anything: "goes"})
     end
 
     test "with :require_schemas enabled, missing registration is fatal", %{manifest: m} do
-      Application.put_env(:bloccs, :require_schemas, true)
+      Application.delete_env(:bloccs, :require_schemas)
 
       assert {:error, {:schema_mismatch, "ValidatorReq@1", reasons}} =
                Pipeline.validate_inbound(m, :inbound, %{anything: "goes"})

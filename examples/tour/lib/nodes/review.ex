@@ -7,5 +7,6 @@ defmodule Tour.Nodes.Review do
   def transform(message, _ctx), do: {:ok, message}
 
   @spec execute(map(), Bloccs.Context.t()) :: {:emit, atom(), map()}
-  def execute(message, _ctx), do: {:emit, :queued, %{id: message.id, outcome: "queued_for_review"}}
+  def execute(message, _ctx),
+    do: {:emit, :queued, %{id: Map.fetch!(message, :id), outcome: "queued_for_review"}}
 end

@@ -15,3 +15,5 @@ out = { schema = "Mm@1" }
 [contract]
 pure_core    = "Bloccs.Integration.ManifestMismatchFixtures.Sink.transform/2"
 effect_shell = "Bloccs.Integration.ManifestMismatchFixtures.Sink.execute/2"
+
+[schemas."Mm@1"]

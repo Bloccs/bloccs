@@ -27,7 +27,7 @@ defmodule Bloccs.MixProject do
 
   def application do
     [
-      extra_applications: [:logger],
+      extra_applications: [:logger, :crypto],
       mod: {Bloccs.Application, []}
     ]
   end
@@ -39,7 +39,7 @@ defmodule Bloccs.MixProject do
   defp deps do
     [
       {:toml, "~> 0.7"},
-      {:broadway, "~> 1.1"},
+      {:broadway, "~> 1.3 and >= 1.3.1"},
       {:gen_stage, "~> 1.2"},
       {:telemetry, "~> 1.2"},
       # Optional: only needed by the real HTTP backend (Bloccs.Effects.HTTP.Req).
@@ -64,6 +64,7 @@ defmodule Bloccs.MixProject do
         "compile --no-optional-deps --warnings-as-errors",
         "compile --warnings-as-errors",
         "test",
+        "bloccs.lint",
         "dialyzer"
       ]
     ]
@@ -119,6 +120,7 @@ defmodule Bloccs.MixProject do
         "guides/manifest-reference.md",
         "guides/effect-adapters.md",
         "guides/comparison.md",
+        "guides/hardening.md",
         "guides/ARCHITECTURE.md",
         "CHANGELOG.md",
         "LICENSE"

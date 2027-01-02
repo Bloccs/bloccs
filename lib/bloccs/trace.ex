@@ -38,28 +38,52 @@ defmodule Bloccs.Trace do
           {:port_in, atom(), atom()}
           | {:emit, atom(), atom(), [endpoint()]}
 
-  @type recording :: %{network: atom(), handler: {module(), atom(), reference()}, agent: pid()}
+  @type recording :: %{network: atom(), handler: tuple(), table: :ets.tid(), watcher: pid()}
 
-  @doc "Start recording the trace for `network_id`. Returns a recording handle."
-  def record(network_id) when is_atom(network_id) do
-    {:ok, agent} = Agent.start_link(fn -> [] end)
-    handler = {__MODULE__, network_id, make_ref()}
+  @doc "Record bounded telemetry until stop or owner exit."
+  def record(network) when is_atom(network) do
+    owner = self()
+    table = :ets.new(__MODULE__, [:ordered_set, :public, write_concurrency: true])
+    :ets.insert(table, {:usage, 0, 0})
+    handler = {__MODULE__, network, make_ref()}
 
-    :ok =
-      :telemetry.attach_many(handler, @events, &__MODULE__.handle_event/4, %{
-        agent: agent,
-        network: network_id
-      })
+    cfg = %{
+      network: network,
+      table: table,
+      limit: Application.get_env(:bloccs, :trace_events, 10_000),
+      bytes: Application.get_env(:bloccs, :trace_bytes, 2_000_000)
+    }
 
-    %{network: network_id, handler: handler, agent: agent}
+    :ok = :telemetry.attach_many(handler, @events, &__MODULE__.handle_event/4, cfg)
+
+    {:ok, watcher} =
+      Task.Supervisor.start_child(Bloccs.TaskSupervisor, fn ->
+        ref = Process.monitor(owner)
+
+        receive do
+          {:DOWN, ^ref, :process, _, _} -> :telemetry.detach(handler)
+          {:stop, ^handler} -> :ok
+        end
+      end)
+
+    %{network: network, handler: handler, table: table, watcher: watcher}
   end
 
-  @doc "Stop recording; detach the handler and return the events in order."
+  @doc "Detach and read the recording in reservation order."
   @spec stop(recording()) :: [event()]
-  def stop(%{handler: handler, agent: agent}) do
+  def stop(%{handler: handler, table: table, watcher: watcher, network: net}) do
     _ = :telemetry.detach(handler)
-    events = agent |> Agent.get(& &1) |> Enum.reverse()
-    Agent.stop(agent)
+    send(watcher, {:stop, handler})
+    events = for {index, event} <- :ets.tab2list(table), is_integer(index), do: event
+    [{_, count, _}] = :ets.lookup(table, :usage)
+    :ets.delete(table)
+
+    if count > length(events),
+      do:
+        :telemetry.execute([:bloccs, :trace, :truncated], %{lost: count - length(events)}, %{
+          network: net
+        })
+
     events
   end
 
@@ -78,19 +102,22 @@ defmodule Bloccs.Trace do
   end
 
   @doc false
-  # Synchronous (Agent.update) so a recorded event is durable before the
-  # emitting process moves on (e.g. before a downstream/sink send fires) —
-  # deterministic ordering, at the cost of briefly blocking the emitter.
-  def handle_event([:bloccs, :node, :start], _meas, meta, %{agent: agent, network: net}) do
-    if meta[:network] == net do
-      Agent.update(agent, &[{:port_in, meta.node, meta.in_port} | &1])
-    end
-  end
+  def handle_event([:bloccs, :node, :start], _, %{network: net} = m, %{network: net} = cfg),
+    do: append(cfg, {:port_in, m.node, m.in_port})
 
-  def handle_event([:bloccs, :emit], _meas, meta, %{agent: agent, network: net}) do
-    if meta[:network] == net do
-      Agent.update(agent, &[{:emit, meta.from_node, meta.from_port, meta.targets} | &1])
-    end
+  def handle_event([:bloccs, :emit], _, %{network: net} = m, %{network: net} = cfg),
+    do: append(cfg, {:emit, m.from_node, m.from_port, m.targets})
+
+  def handle_event(_, _, _, _), do: :ok
+
+  defp append(cfg, event) do
+    [n, bytes] =
+      :ets.update_counter(cfg.table, :usage, [{2, 1}, {3, :erlang.external_size(event)}])
+
+    if n <= cfg.limit and bytes <= cfg.bytes, do: :ets.insert(cfg.table, {n, event})
+    :ok
+  rescue
+    ArgumentError -> :ok
   end
 
   # ---------------- persistence (.bloccs-trace, JSON) ----------------
@@ -98,12 +125,17 @@ defmodule Bloccs.Trace do
   @doc "Write `events` to a `.bloccs-trace` file (JSON) for network `network_id`."
   @spec dump([event()], atom(), Path.t()) :: :ok | {:error, term()}
   def dump(events, network_id, path) do
-    doc = %{"network" => to_string(network_id), "events" => Enum.map(events, &encode_event/1)}
-
-    with {:ok, json} <- Jason.encode(doc, pretty: true) do
+    with {:ok, json} <- encode(events, network_id) do
       File.write(path, json)
     end
   end
+
+  def encode(events, network_id),
+    do:
+      Jason.encode(
+        %{"network" => to_string(network_id), "events" => Enum.map(events, &encode_event/1)},
+        pretty: true
+      )
 
   @doc """
   Load a `.bloccs-trace` file back into an event list.

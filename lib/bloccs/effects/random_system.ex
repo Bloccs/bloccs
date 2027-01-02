@@ -20,6 +20,9 @@ defmodule Bloccs.Effects.Random.System do
   def new(_), do: %__MODULE__{mode: :pseudo}
 
   @impl true
+  def int(_, n) when not is_integer(n) or n <= 0,
+    do: raise(ArgumentError, "expected a positive integer")
+
   def int(%__MODULE__{mode: :pseudo}, n) when is_integer(n) and n > 0, do: :rand.uniform(n)
 
   def int(%__MODULE__{mode: :crypto}, n) when is_integer(n) and n > 0, do: crypto_uniform(n)

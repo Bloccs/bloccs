@@ -34,7 +34,7 @@ You can validate and compile what it generated right away (below).
 ```elixir
 # mix.exs
 def deps do
-  [{:bloccs, "~> 0.1"}]
+  [{:bloccs, "~> 0.14.0"}]
 end
 ```
 
@@ -101,7 +101,7 @@ end
 A node that *does* touch the world declares the capability in `[effects]` and
 reaches it through `ctx.effects` in the shell — for example
 `Bloccs.Effects.HTTP.post(ctx.effects.http, url, body)`. Any effect you use but
-didn't declare is refused at runtime (and warned at compile time).
+didn't declare is refused at runtime (and checked at compile time).
 
 ### Register the schemas
 

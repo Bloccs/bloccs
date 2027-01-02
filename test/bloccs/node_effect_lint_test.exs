@@ -147,8 +147,12 @@ defmodule Bloccs.Node.EffectLintTest do
       refute_lint(:pure_core, quote(do: a == b and c ++ d))
     end
 
-    test "Application.get_env (sanctioned config read)" do
-      refute_lint(:pure_core, quote(do: Application.get_env(:price_watch, :port, 4011)))
+    test "Application.get_env denied" do
+      assert_rejects(
+        :pure_core,
+        quote(do: Application.get_env(:price_watch, :port, 4011)),
+        "ambient configuration"
+      )
     end
 
     test "Application.put_env (config mutation) is rejected" do

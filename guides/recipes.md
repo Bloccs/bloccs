@@ -111,6 +111,8 @@ id      = "rag"
 version = "0.1.0"
 
 [nodes]
+answer    = { use = "../nodes/answer.bloccs" }
+escalate  = { use = "../nodes/escalate.bloccs" }
 retrieve  = { use = "../nodes/retrieve.bloccs" }   # http -> vector store
 rank      = { use = "../nodes/rank.bloccs" }       # pure, or http -> reranker
 synthesize = { use = "../nodes/synthesize.bloccs" } # http -> model
@@ -134,7 +136,7 @@ to   = "answer.draft"
 
 [[edges]]
 from = "verify.needs_more"
-to   = "retrieve.query"    # NOTE: this is a cycle — see below
+to   = "escalate.draft"
 ```
 
 Each node declares exactly the host it needs (`retrieve` the vector store,
@@ -143,10 +145,7 @@ block per stage to know what it can reach. Put `[rate]` on the model-calling nod
 to stay under provider limits, and `buffer` on their in-ports for back-pressure,
 exactly as in the classification recipe.
 
-> **Cycles are roadmap.** A verify→retrieve feedback loop is a cyclic graph;
-> bloccs is DAG-only today (the validator rejects cycles). Model the retry as a
-> bounded fan-out for now — `verify` emits low-confidence drafts to a separate
-> `escalate` sink — until cyclic networks land.
+An external worker can review low-confidence drafts and submit a new request with a bounded retry budget.
 
 ## Entering a network from a web request
 
@@ -166,6 +165,8 @@ out-port. Correlation reuses the per-message trace id, so an un-awaited push cos
 nothing. See the [request/response guide](request-response.md).
 
 ## Durability: Oban at the edges
+
+A shell that calls Oban directly needs `allow = ["Oban"]` under `[lint]`. Review that exception and each additional module it uses. The dashboard displays the exception.
 
 bloccs is in-memory: when a node crashes its supervisor restarts it, but in-flight
 messages are not persisted. For work that must not be lost (the canonical example

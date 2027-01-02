@@ -1,6 +1,6 @@
 # Core concepts
 
-bloccs is a typed, declarative IR for **Agentic Computation Graphs (ACGs)**. You
+bloccs is a typed dataflow library with machine-checked capability boundaries. You
 describe a workflow as TOML manifests; bloccs validates them and compiles them
 into a Broadway supervision tree on the BEAM. This page defines the vocabulary —
 read it once and the rest of the docs will make sense.
@@ -83,7 +83,7 @@ schemas match — you cannot connect an `Event@1` out-port to an
 
 An **effect** is a *declared capability* to touch the outside world — not a
 function call you happen to make, but a permission stated up front in
-`[effects]`. There are four axes:
+`[effects]`. There are five axes:
 
 | axis | declaration | meaning |
 |---|---|---|
@@ -91,6 +91,7 @@ function call you happen to make, but a permission stated up front in
 | `db` | `{ allow = ["table:action", …] }` | DB ops, restricted to the listed `table:action` scopes |
 | `time` | `"wall_clock"` or `"none"` | reading the clock |
 | `random` | `"none"`, `"pseudo"`, or `"crypto"` | randomness |
+| `log` | `"info"` | structured logging at the declared level |
 
 The guarantee is **capability-based** and has three layers:
 
@@ -102,20 +103,11 @@ The guarantee is **capability-based** and has three layers:
    walks the `pure_core` and `effect_shell` bodies and makes the facade the
    *only* legal path to the world: a node that calls `File.write!`, `System.cmd`,
    `Req.get`, `:httpc`, `spawn`/`send`, `DateTime.utc_now`, or any other
-   out-of-facade module is a **`CompileError`**. This pass is intraprocedural — it
-   checks the node body itself and permits calls into same-app helper modules.
-   **`mix bloccs.lint`** extends it transitively: it follows each node's contract
-   functions through the same-app helpers they call and applies the same policy to
-   every reachable call, so the facade is the only path to the world through helper
-   indirection too, not just for directly-written calls. Run it in CI. Together
-   this is what lets you accept a node from the declared capabilities alone,
-   without reading the bodies to confirm they didn't reach around the facade. It is
-   a capability *discipline*, not a sound effect system — the trusted base is the
-   linter plus the adapters (a `[lint]` opt-out, or a helper whose BEAM lacks debug
-   info, are out of scope).
-3. **Compile-time hint.** Within the facade, using `ctx.effects.X.*` for an axis
-   `X` you didn't declare is a warning — a fast "you forgot to declare that
-   effect" signal (the runtime stub backstops it either way).
+   out-of-facade module raises a compile error under enforcement. Run
+   `mix bloccs.lint` in CI to check compiled helpers transitively. Review
+   exceptions and modules missing debug information separately.
+3. **Declared axes.** Enforced node contracts reject undeclared effect access.
+   Runtime dispatch also checks the handle in the calling process.
 
 To opt a node out of layer 2 for a vetted exception, use the `[lint]` section:
 `effects = "off"` downgrades the error to a loud warning (and flags the node for

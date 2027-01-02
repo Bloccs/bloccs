@@ -15,6 +15,11 @@ defmodule Bloccs.RuntimeTest do
     @moduledoc false
 
     # Pure core: classify the payload. Honors a `:raise` flag to exercise rescue.
+    def transform(%{"region" => true}, ctx) do
+      nil = ctx.received_at
+      {:ok, ctx.config}
+    end
+
     def transform(%{"raise" => true}, _ctx), do: raise("boom in pure_core")
     def transform(%{"bad" => true}, _ctx), do: {:error, :rejected_by_pure}
 
@@ -26,6 +31,13 @@ defmodule Bloccs.RuntimeTest do
     def transform(data, _ctx), do: {:ok, data}
 
     # Effect shell: emit on the named port, or fail / route by content.
+    def execute(%{"owner" => owner}, ctx) do
+      :ok = Bloccs.Effects.Log.write(ctx.effects.log, %{operation: "one"})
+      send(owner, :effect_completed)
+      Process.sleep(1000)
+      :drop
+    end
+
     def execute(%{"shell_error" => true}, _ctx), do: {:error, :rejected_by_shell}
     # Filter: consume the message, emit nothing.
     def execute(%{"drop" => true}, _ctx), do: :drop
@@ -63,7 +75,8 @@ defmodule Bloccs.RuntimeTest do
     Schema.clear!()
     on_exit(fn -> Schema.clear!() end)
     Application.put_env(:bloccs, :validate_inbound, true)
-    Application.delete_env(:bloccs, :require_schemas)
+    Schema.register("RtResp@1", [])
+    Schema.register("RtReq@1", [])
 
     {:ok, manifest} = Parser.parse_node_string(@manifest)
 
@@ -215,6 +228,38 @@ defmodule Bloccs.RuntimeTest do
     end
   end
 
+  test "pure-only instances receive independent config", %{cfg: cfg} do
+    cfg = put_in(cfg.manifest.contract.effect_shell, nil)
+
+    for region <- ["east", "west"] do
+      payload = %{"region" => region}
+      assert refute_failed(Runtime.process(msg(%{"region" => true}), %{cfg | config: payload}))
+      assert_receive {:bloccs_sink, :rt_net, :demo, :out, ^payload}
+    end
+  end
+
+  test "shell-only consumes original data", %{cfg: cfg} do
+    cfg = put_in(cfg.manifest.contract.pure_core, nil)
+    assert refute_failed(Runtime.process(msg(%{"bad" => true}), cfg))
+    assert_receive {:bloccs_sink, :rt_net, :demo, :out, %{"bad" => true}}
+  end
+
+  test "an effect completed before timeout is uncertain and not rescheduled", %{cfg: cfg} do
+    {:ok, m} = Parser.parse_node_string(@retry_manifest)
+    m = put_in(m.effects.log, "info")
+    m = put_in(m.contract.timeout_ms, 100)
+    producer = Bloccs.Router.producer_name(:rt_net, :demo, :inbound)
+    {:ok, pid} = Bloccs.Producer.start_link(name: producer)
+
+    assert %Message{status: {:failed, {:unknown_outcome, :timeout}}} =
+             Runtime.process(msg(%{"owner" => self()}), %{cfg | manifest: m})
+
+    assert_received :effect_completed
+    refute_receive :effect_completed, 20
+    assert {:ok, %{size: 0}} = Bloccs.Producer.stats(producer)
+    GenStage.stop(pid)
+  end
+
   describe "process/2 timeout_ms" do
     setup %{cfg: cfg} do
       {:ok, manifest} = Parser.parse_node_string(@timeout_manifest)
@@ -277,6 +322,7 @@ defmodule Bloccs.RuntimeTest do
     end
 
     test "permanent failures (schema mismatch) are not retried even with a policy", %{rcfg: rcfg} do
+      Schema.clear!()
       Schema.register("RtReq@1", k: :string)
 
       result = Runtime.process(msg(%{"k" => 123}), rcfg)
@@ -441,6 +487,7 @@ defmodule Bloccs.RuntimeTest do
 
   describe "process/2 inbound validation" do
     test "rejects payloads that don't match the port schema before running the node", %{cfg: cfg} do
+      Schema.clear!()
       Schema.register("RtReq@1", k: :string)
 
       assert %Message{status: {:failed, {:schema_mismatch, "RtReq@1", _}}} =

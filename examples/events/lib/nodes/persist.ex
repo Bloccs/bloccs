@@ -15,10 +15,11 @@ defmodule Events.Nodes.Persist do
   def execute(event, ctx) do
     {:ok, row} =
       DB.insert(ctx.effects.db, :events,
-        event_id: event.id,
-        type: event.type
+        event_id: Map.fetch!(event, :id),
+        type: Map.fetch!(event, :type)
       )
 
-    {:emit, :stored, %{id: row[:id], event_id: event.id, type: event.type}}
+    {:emit, :stored,
+     %{id: row[:id], event_id: Map.fetch!(event, :id), type: Map.fetch!(event, :type)}}
   end
 end

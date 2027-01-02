@@ -24,11 +24,33 @@ defmodule Bloccs.Effects.HTTP do
 
   @doc "POST `body` to `url` through the bound HTTP backend."
   @spec post(cap(), String.t(), term()) :: response()
-  def post(%mod{} = cap, url, body), do: mod.post(cap, url, body)
+  def post(cap, url, body), do: Bloccs.Effects.dispatch(:http, cap, :post, [url, body])
 
   @doc "GET `url` through the bound HTTP backend."
   @spec get(cap(), String.t()) :: response()
-  def get(%mod{} = cap, url), do: mod.get(cap, url)
+  def get(cap, url, headers), do: request(cap, :get, url, nil, headers)
+  def post(cap, url, body, headers), do: request(cap, :post, url, body, headers)
+  def put(cap, url, body, headers \\ []), do: request(cap, :put, url, body, headers)
+  def patch(cap, url, body, headers \\ []), do: request(cap, :patch, url, body, headers)
+  def delete(cap, url, headers \\ []), do: request(cap, :delete, url, nil, headers)
+
+  defp request(cap, method, url, body, headers) do
+    headers =
+      Enum.map(headers, fn {k, v} ->
+        k = String.downcase(to_string(k))
+
+        if k in ~w(host content-length transfer-encoding connection upgrade accept-encoding) or
+             not Regex.match?(~r/\A[a-z0-9_-]+\z/, k) or not is_binary(v) or
+             String.contains?(v, ["\r", "\n"]),
+           do: Bloccs.Effects.deny!(:http, "invalid request header")
+
+        {k, v}
+      end)
+
+    Bloccs.Effects.dispatch(:http, cap, :request_with_headers, [method, url, body, headers])
+  end
+
+  def get(cap, url), do: Bloccs.Effects.dispatch(:http, cap, :get, [url])
 end
 
 defmodule Bloccs.Effects.DB do
@@ -86,22 +108,25 @@ defmodule Bloccs.Effects.DB do
 
   @doc "Insert `attrs` into `table` through the bound DB backend."
   @spec insert(cap(), table(), attrs()) :: {:ok, map()} | {:error, term()}
-  def insert(%mod{} = cap, table, attrs), do: mod.insert(cap, table, attrs)
+  def insert(cap, table, attrs), do: Bloccs.Effects.dispatch(:db, cap, :insert, [table, attrs])
 
   @doc "Fetch the row in `table` whose primary key (`id`) is `id`, or `nil`."
   @spec get(cap(), table(), term()) :: {:ok, row() | nil} | {:error, term()}
-  def get(%mod{} = cap, table, id), do: mod.get(cap, table, id)
+  def get(cap, table, id), do: Bloccs.Effects.dispatch(:db, cap, :get, [table, id])
 
   @doc "Fetch every row in `table` matching `filter` (empty filter = all rows)."
   @spec all(cap(), table(), filter()) :: {:ok, [row()]} | {:error, term()}
-  def all(%mod{} = cap, table, filter \\ %{}), do: mod.all(cap, table, filter)
+  def all(cap, table, filter, opts),
+    do: Bloccs.Effects.dispatch(:db, cap, :all, [table, filter, opts])
+
+  def all(cap, table, filter \\ %{}), do: Bloccs.Effects.dispatch(:db, cap, :all, [table, filter])
 
   @doc """
   Fetch the single row in `table` matching `filter`. Returns `{:ok, nil}` for no
   match and `{:error, :multiple_results}` if more than one matches.
   """
   @spec one(cap(), table(), filter()) :: {:ok, row() | nil} | {:error, term()}
-  def one(%mod{} = cap, table, filter), do: mod.one(cap, table, filter)
+  def one(cap, table, filter), do: Bloccs.Effects.dispatch(:db, cap, :one, [table, filter])
 
   @doc """
   Update the row in `table` with primary key `id`, applying `changes`
@@ -109,11 +134,12 @@ defmodule Bloccs.Effects.DB do
   """
   @spec update(cap(), table(), term(), %{optional(term()) => change()}) ::
           {:ok, non_neg_integer()} | {:error, term()}
-  def update(%mod{} = cap, table, id, changes), do: mod.update(cap, table, id, changes)
+  def update(cap, table, id, changes),
+    do: Bloccs.Effects.dispatch(:db, cap, :update, [table, id, changes])
 
   @doc "Delete the row in `table` with primary key `id`. Returns `{:ok, rows_deleted}`."
   @spec delete(cap(), table(), term()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def delete(%mod{} = cap, table, id), do: mod.delete(cap, table, id)
+  def delete(cap, table, id), do: Bloccs.Effects.dispatch(:db, cap, :delete, [table, id])
 
   @doc """
   Run a unit of work atomically. The second argument is either:
@@ -129,11 +155,15 @@ defmodule Bloccs.Effects.DB do
   """
   @spec transaction(cap(), (cap() -> {:ok, term()} | {:error, term()}) | [op()]) ::
           {:ok, term()} | {:error, term()}
-  def transaction(%mod{} = cap, fun_or_ops), do: mod.transaction(cap, fun_or_ops)
+  def transaction(cap, fun_or_ops),
+    do: Bloccs.Effects.dispatch(:db, cap, :transaction, [fun_or_ops])
+end
 
+defmodule Bloccs.Effects.DB.Transaction do
+  @moduledoc false
   @doc false
   # Shared by backends: dispatch a transaction's body (function or op-list).
-  @spec run_txn(cap(), (cap() -> term()) | [op()]) :: {:ok, term()} | {:error, term()}
+  @spec run_txn(struct(), (struct() -> term()) | [term()]) :: {:ok, term()} | {:error, term()}
   def run_txn(cap, fun) when is_function(fun, 1), do: fun.(cap)
   def run_txn(cap, ops) when is_list(ops), do: run_ops(cap, ops)
 
@@ -152,9 +182,12 @@ defmodule Bloccs.Effects.DB do
     end
   end
 
-  defp apply_op(cap, {:insert, table, attrs}), do: insert(cap, table, attrs)
-  defp apply_op(cap, {:update, table, id, changes}), do: update(cap, table, id, changes)
-  defp apply_op(cap, {:delete, table, id}), do: delete(cap, table, id)
+  defp apply_op(cap, {:insert, table, attrs}), do: cap.__struct__.insert(cap, table, attrs)
+
+  defp apply_op(cap, {:update, table, id, changes}),
+    do: cap.__struct__.update(cap, table, id, changes)
+
+  defp apply_op(cap, {:delete, table, id}), do: cap.__struct__.delete(cap, table, id)
 end
 
 defmodule Bloccs.Effects.Time do
@@ -171,7 +204,7 @@ defmodule Bloccs.Effects.Time do
 
   @doc "Current time through the bound clock backend."
   @spec now(cap()) :: DateTime.t()
-  def now(%mod{} = cap), do: mod.now(cap)
+  def now(cap), do: Bloccs.Effects.dispatch(:time, cap, :now, [])
 end
 
 defmodule Bloccs.Effects.Random do
@@ -187,5 +220,25 @@ defmodule Bloccs.Effects.Random do
 
   @doc "A random integer in `1..n` through the bound RNG backend."
   @spec int(cap(), pos_integer()) :: pos_integer()
-  def int(%mod{} = cap, n), do: mod.int(cap, n)
+  def int(cap, n), do: Bloccs.Effects.dispatch(:random, cap, :int, [n])
+end
+
+defmodule Bloccs.Effects.Log do
+  @moduledoc "Declared application logging. Only configured, redacted snapshots are logged."
+  def write(cap, data), do: Bloccs.Effects.dispatch(:log, cap, :write, [data])
+
+  defmodule Backend do
+    @moduledoc false
+    require Logger
+    defstruct [:level]
+
+    def new(level) when level in ~w(debug info warning error),
+      do: %__MODULE__{level: String.to_existing_atom(level)}
+
+    def new(_), do: Bloccs.Effects.deny!(:log, "expected debug, info, warning or error")
+
+    def write(%__MODULE__{level: level}, data) do
+      Logger.log(level, Bloccs.Inspect.render(data, Bloccs.Inspect.config()))
+    end
+  end
 end

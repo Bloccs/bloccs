@@ -22,7 +22,7 @@ defmodule Tour.Nodes.Gate do
     if String.trim(text) == "" do
       :drop
     else
-      audit = %{id: message.id, note: "#{String.length(text)} chars"}
+      audit = %{id: Map.fetch!(message, :id), note: "#{String.length(text)} chars"}
       {:emit, [{:kept, message}, {:audit, audit}]}
     end
   end

@@ -76,7 +76,7 @@ out = { stored = "persist.stored" }
 <img align="right" width="78" src="../assets/glyph-node-effect.png" alt="effectful node glyph">
 
 Any node that declares `[effects]` may touch the world — and **only** through what
-it declares. Undeclared use is refused at runtime and warned at compile time. In
+it declares. Undeclared use is refused at runtime and checked at compile time. In
 the notation it carries the badge.
 
 ```toml

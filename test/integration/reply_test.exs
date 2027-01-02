@@ -57,10 +57,10 @@ defmodule Bloccs.Integration.ReplyTest do
              Bloccs.call(:reply_demo, :request, %{"n" => 0})
   end
 
-  test "call/4 returns {:error, :timeout} when the request is dropped (no reply, no error)" do
+  test "call/4 reports a dropped request immediately" do
     # A negative total is filtered at the reply node: nothing is emitted and
     # nothing fails, so the caller times out cleanly instead of hanging.
-    assert {:error, :timeout} =
+    assert {:error, %Bloccs.EffectError{reason: :dropped}} =
              Bloccs.call(:reply_demo, :request, %{"n" => -3}, timeout: 200)
   end
 
@@ -115,10 +115,11 @@ defmodule Bloccs.Integration.ReplyTest do
                       %{outcome: :error, error: %Bloccs.EffectError{phase: :execute}}}
     end
 
-    test "a timed-out call emits stop with outcome :timeout" do
-      assert {:error, :timeout} = Bloccs.call(:reply_demo, :request, %{"n" => -3}, timeout: 100)
+    test "a dropped call emits an error stop" do
+      assert {:error, %Bloccs.EffectError{reason: :dropped}} =
+               Bloccs.call(:reply_demo, :request, %{"n" => -3}, timeout: 100)
 
-      assert_receive {:telemetry, [:bloccs, :request, :stop], _meas, %{outcome: :timeout}}, 500
+      assert_receive {:telemetry, [:bloccs, :request, :stop], _meas, %{outcome: :error}}, 500
     end
 
     test "stats/0 reports the in-flight request count" do

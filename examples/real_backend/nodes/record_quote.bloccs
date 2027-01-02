@@ -21,3 +21,13 @@ time = "wall_clock"
 pure_core    = "PriceWatch.Nodes.RecordQuote.transform/2"
 effect_shell = "PriceWatch.Nodes.RecordQuote.execute/2"
 idempotency  = { key = "request_id" }
+
+[schemas."QuoteFetched@1"]
+symbol = "string"
+price = "integer"
+request_id = "string"
+
+[schemas."QuoteRecorded@1"]
+id = "integer"
+symbol = "string"
+price = "integer"

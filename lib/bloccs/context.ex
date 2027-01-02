@@ -11,12 +11,13 @@ defmodule Bloccs.Context do
 
   @type t :: %__MODULE__{
           effects: Capabilities.t(),
-          received_at: DateTime.t(),
+          received_at: DateTime.t() | nil,
+          config: map(),
           meta: map()
         }
 
   @enforce_keys [:effects, :received_at]
-  defstruct [:effects, :received_at, meta: %{}]
+  defstruct [:effects, :received_at, config: %{}, meta: %{}]
 
   @doc "Build a context. Accepts the same kw opts as the struct fields."
   @spec new(keyword()) :: t()
@@ -24,6 +25,7 @@ defmodule Bloccs.Context do
     %__MODULE__{
       effects: Keyword.fetch!(opts, :effects),
       received_at: Keyword.get(opts, :received_at, DateTime.utc_now()),
+      config: Keyword.get(opts, :config, %{}),
       meta: Keyword.get(opts, :meta, %{})
     }
   end

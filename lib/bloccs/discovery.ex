@@ -26,13 +26,14 @@ defmodule Bloccs.Discovery do
   so the registration is owned by (and cleaned up with) the supervisor process.
   Idempotent for the calling process.
   """
-  @spec register(atom(), module()) :: :ok
+  @spec register(atom(), module()) :: :ok | {:error, term()}
   def register(network_id, supervisor_module) do
     meta = %{supervisor: supervisor_module, started_at: System.monotonic_time(:millisecond)}
 
     case Registry.register(@registry, network_id, meta) do
       {:ok, _} -> :ok
-      {:error, {:already_registered, _}} -> :ok
+      {:error, {:already_registered, pid}} when pid == self() -> :ok
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -42,6 +43,8 @@ defmodule Bloccs.Discovery do
     @registry
     |> Registry.select([{{:"$1", :"$2", :"$3"}, [], [{{:"$1", :"$2", :"$3"}}]}])
     |> Enum.map(&to_entry/1)
+  rescue
+    ArgumentError -> []
   end
 
   @doc "Look up a single running network by id."
@@ -51,6 +54,8 @@ defmodule Bloccs.Discovery do
       [{pid, meta}] -> {:ok, to_entry({network_id, pid, meta})}
       [] -> :error
     end
+  rescue
+    ArgumentError -> :error
   end
 
   defp to_entry({network_id, pid, meta}) do

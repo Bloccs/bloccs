@@ -36,6 +36,7 @@ defmodule Bloccs.CompilerTest do
     id = "compdemo"
     version = "0.1.0"
 
+    [schemas."X@1"]
     [nodes]
     a = { use = "a.bloccs" }
     b = { use = "b.bloccs" }
@@ -69,6 +70,7 @@ defmodule Bloccs.CompilerTest do
     id = "tracedemo"
     version = "0.1.0"
 
+    [schemas."X@1"]
     [nodes]
     a = { use = "a.bloccs" }
     """)
@@ -91,6 +93,7 @@ defmodule Bloccs.CompilerTest do
     id = "my_funky_net"
     version = "0.1.0"
 
+    [schemas."X@1"]
     [nodes]
     a = { use = "a.bloccs" }
     """)

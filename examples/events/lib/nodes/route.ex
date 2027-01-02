@@ -14,7 +14,7 @@ defmodule Events.Nodes.Route do
 
   @spec execute(map(), Bloccs.Context.t()) :: {:emit, atom(), map()}
   def execute(event, _ctx) do
-    if event.type in @known do
+    if Map.fetch!(event, :type) in @known do
       {:emit, :known, event}
     else
       {:emit, :unknown, event}

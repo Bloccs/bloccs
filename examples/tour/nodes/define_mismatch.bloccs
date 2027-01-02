@@ -20,3 +20,7 @@ http = { allow = ["dictionary.local"], methods = ["GET"] }
 [contract]
 pure_core    = "Tour.Nodes.Define.transform/2"
 effect_shell = "Tour.Nodes.Define.execute/2"
+
+[schemas."Definition@1"]
+word = "string"
+definition = "string"

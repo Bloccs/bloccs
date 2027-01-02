@@ -43,21 +43,41 @@ defmodule Bloccs.Idempotency do
   @spec seen?(scope(), term()) :: boolean()
   def seen?(scope, key) do
     case :ets.whereis(@table) do
-      :undefined -> false
-      _ -> :ets.member(@table, {scope, key})
+      :undefined ->
+        false
+
+      _ ->
+        case :ets.lookup(@table, {scope, key}) do
+          [entry = {_, ts}] ->
+            if now_ms() - ts >= ttl_ms() do
+              :ets.delete_object(@table, entry)
+              false
+            else
+              true
+            end
+
+          [] ->
+            false
+        end
     end
   end
 
   @doc """
   Atomically reserve `key` for `scope`. Returns `true` if the caller now owns
   the key (proceed), or `false` if it was already reserved/completed (treat as a
-  duplicate). Fail-open: returns `true` if the tracker hasn't started.
+  duplicate). Unavailable or full trackers refuse new reservations.
   """
   @spec reserve(scope(), term()) :: boolean()
   def reserve(scope, key) do
     case :ets.whereis(@table) do
-      :undefined -> true
-      _ -> :ets.insert_new(@table, {{scope, key}, now_ms()})
+      :undefined ->
+        false
+
+      _ ->
+        not is_nil(key) and not seen?(scope, key) and
+          :ets.info(@table, :size) <
+            Application.get_env(:bloccs, :idempotency_max_entries, 100_000) and
+          :ets.insert_new(@table, {{scope, key}, now_ms()})
     end
   end
 

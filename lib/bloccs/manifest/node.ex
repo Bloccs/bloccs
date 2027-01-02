@@ -101,11 +101,12 @@ defmodule Bloccs.Manifest.Port do
   @type t :: %__MODULE__{
           name: atom(),
           schema: String.t(),
-          buffer: pos_integer() | nil
+          buffer: pos_integer() | nil,
+          requires: String.t() | nil
         }
 
   @enforce_keys [:name, :schema]
-  defstruct [:name, :schema, :buffer]
+  defstruct [:name, :schema, :buffer, :requires]
 end
 
 defmodule Bloccs.Manifest.Effects do
@@ -129,15 +130,16 @@ defmodule Bloccs.Manifest.Effects do
           http: http(),
           db: db(),
           time: time(),
-          random: random()
+          random: random(),
+          log: String.t() | nil
         }
 
-  defstruct http: nil, db: nil, time: nil, random: nil
+  defstruct http: nil, db: nil, time: nil, random: nil, log: nil
 
   @doc "Returns the list of effect axes that are actively declared."
-  @spec declared(t()) :: [:http | :db | :time | :random]
+  @spec declared(t()) :: [:http | :db | :time | :random | :log]
   def declared(%__MODULE__{} = e) do
-    Enum.filter([:http, :db, :time, :random], fn axis ->
+    Enum.filter([:http, :db, :time, :random, :log], fn axis ->
       case Map.fetch!(e, axis) do
         nil -> false
         "none" -> false
@@ -252,8 +254,8 @@ defmodule Bloccs.Manifest.Contract do
   @type idempotency :: %{key: String.t()} | nil
 
   @type t :: %__MODULE__{
-          pure_core: mfa_ref(),
-          effect_shell: mfa_ref(),
+          pure_core: mfa_ref() | nil,
+          effect_shell: mfa_ref() | nil,
           retry: retry(),
           timeout_ms: pos_integer() | nil,
           idempotency: idempotency()

@@ -45,19 +45,19 @@ defmodule Bloccs.Inspect do
 
   # ---- internals ----
 
-  defp render(payload, cfg) do
+  def render(payload, cfg) do
     max = cfg[:max_bytes]
 
     payload
     |> redact(redact_set(cfg[:redact]))
-    |> inspect(limit: :infinity, printable_limit: max, pretty: false)
+    |> inspect(limit: min(max, 100), printable_limit: max, pretty: false)
     |> truncate(max)
   end
 
   defp redact_set(keys) do
     keys
     |> List.wrap()
-    |> Enum.flat_map(fn k -> [k, to_string(k)] end)
+    |> Enum.map(&String.downcase(to_string(&1)))
     |> MapSet.new()
   end
 
@@ -68,16 +68,38 @@ defmodule Bloccs.Inspect do
   defp redact(map, keys) when is_map(map), do: redact_map(map, keys)
   defp redact(list, keys) when is_list(list), do: Enum.map(list, &redact(&1, keys))
 
-  defp redact({a, b}, keys), do: {redact(a, keys), redact(b, keys)}
+  defp redact({k, v}, keys) when is_atom(k) or is_binary(k),
+    do: {k, if(secret?(k, keys), do: "[redacted]", else: redact(v, keys))}
+
+  defp redact(tuple, keys) when is_tuple(tuple) do
+    if tuple_size(tuple) > 1 and secret?(elem(tuple, 0), keys) do
+      {elem(tuple, 0), "[redacted]"}
+    else
+      tuple |> Tuple.to_list() |> redact(keys) |> List.to_tuple()
+    end
+  end
+
   defp redact(other, _keys), do: other
 
   defp redact_map(map, keys) do
     Map.new(map, fn {k, v} ->
-      if MapSet.member?(keys, k), do: {k, "[redacted]"}, else: {k, redact(v, keys)}
+      if secret?(k, keys), do: {k, "[redacted]"}, else: {k, redact(v, keys)}
     end)
   end
 
+  defp secret?(key, keys) when is_atom(key) or is_binary(key),
+    do: MapSet.member?(keys, String.downcase(to_string(key)))
+
+  defp secret?(_, _), do: false
+  defp truncate(string, max) when byte_size(string) <= max, do: string
+  defp truncate(_, max) when max < 3, do: ""
+
   defp truncate(string, max) do
-    if String.length(string) > max, do: String.slice(string, 0, max) <> "…", else: string
+    head = binary_part(string, 0, max - 3)
+
+    case :unicode.characters_to_binary(head) do
+      {_, prefix, _} -> prefix <> "…"
+      prefix -> prefix <> "…"
+    end
   end
 end

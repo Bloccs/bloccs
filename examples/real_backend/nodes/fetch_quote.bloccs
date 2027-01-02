@@ -14,13 +14,22 @@ quote_requested = { schema = "QuoteRequest@1" }
 quote_fetched = { schema = "QuoteFetched@1" }
 
 [effects]
-http = { allow = ["localhost"], methods = ["GET"] }
+http = { allow = ["localhost:4011"], methods = ["GET"] }
 
 [contract]
 pure_core    = "PriceWatch.Nodes.FetchQuote.transform/2"
 effect_shell = "PriceWatch.Nodes.FetchQuote.execute/2"
 timeout_ms   = 5000
-retry        = { strategy = "exponential", max = 2, on = ["timeout"], base_ms = 50 }
+retry        = { strategy = "exponential", max = 2, on = ["nxdomain"], base_ms = 50 }
 
 [observability]
 metrics = ["duration_ms"]
+
+[schemas."QuoteFetched@1"]
+symbol = "string"
+price = "integer"
+request_id = "string"
+
+[schemas."QuoteRequest@1"]
+symbol = "string"
+request_id = "string"

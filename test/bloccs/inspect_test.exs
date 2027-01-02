@@ -10,6 +10,16 @@ defmodule Bloccs.InspectTest do
     Application.put_env(:bloccs, :inspect, Keyword.merge([enabled: true], opts))
   end
 
+  test "mixed-case keywords, nested tuple values and multibyte truncation" do
+    enable(redact: [:token], max_bytes: 128)
+    snap = Bloccs.Inspect.capture({:event, [Token: "hidden"], {"TOKEN", "hidden", :private}})
+    refute snap =~ "hidden"
+    assert snap =~ "[redacted]"
+    enable(max_bytes: 14)
+    text = Bloccs.Inspect.capture(String.duplicate("🍏", 32))
+    assert byte_size(text) <= 14 and String.valid?(text)
+  end
+
   describe "capture/1" do
     test "returns nil when disabled (the default)" do
       assert Bloccs.Inspect.capture(%{id: 1}) == nil

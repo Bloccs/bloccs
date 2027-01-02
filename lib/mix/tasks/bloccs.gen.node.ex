@@ -49,6 +49,10 @@ defmodule Mix.Tasks.Bloccs.Gen.Node do
     end
 
     slug = Macro.underscore(name)
+
+    unless Regex.match?(~r/\A[a-z][a-z0-9_]*\z/, slug),
+      do: Mix.raise("expected a snake_case node name")
+
     node_mod = "#{base_module(opts)}.Nodes.#{Macro.camelize(slug)}"
 
     manifest_path = Path.join("nodes", "#{slug}.bloccs")
@@ -112,6 +116,8 @@ defmodule Mix.Tasks.Bloccs.Gen.Node do
 
     [doc]
     intent = "TODO: what this node is for."
+    [schemas."Input@1"]
+    [schemas."Output@1"]
     #{ports(kind)}
     # Declare only the capabilities this node needs; an undeclared axis is denied.
     # http = { allow = ["api.example.com"], methods = ["GET"] }

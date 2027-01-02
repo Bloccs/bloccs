@@ -21,7 +21,8 @@ defmodule Bloccs.Test.HelperLeak.Node do
   # helper calls + an emit), so it compiles; the leak lives one hop away in
   # `Writer.persist/1`. Never wired into a running network.
 
-  use Bloccs.Node, manifest: "helper_leak.bloccs"
+  # The negative test supplies this contract directly to the BEAM walker.
+  # Keep this helper outside the application node inventory.
 
   alias Bloccs.Test.HelperLeak.{Clean, Writer}
 

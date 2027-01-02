@@ -123,7 +123,7 @@ defmodule Bloccs.Integration.ManifestMismatchTest do
     end
   end
 
-  test "a node whose module is not loadable is skipped" do
+  test "a missing core does not skip a mismatched shell" do
     network = parse!("mm_same.bloccs")
     fetch = network.nodes[:fetch]
     contract = fetch.manifest.contract
@@ -132,6 +132,6 @@ defmodule Bloccs.Integration.ManifestMismatchTest do
     nodes =
       Map.put(network.nodes, :fetch, %{fetch | manifest: %{fetch.manifest | contract: missing}})
 
-    assert :ok = Compiler.check_embedded_manifests(%{network | nodes: nodes})
+    assert {:error, [_]} = Compiler.check_embedded_manifests(%{network | nodes: nodes})
   end
 end

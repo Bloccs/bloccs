@@ -25,7 +25,7 @@ defmodule Mix.Tasks.Bloccs.Compile do
 
   @impl Mix.Task
   def run(args) do
-    {opts, rest, _} = OptionParser.parse(args, strict: [dest: :string, compile: :boolean])
+    {opts, rest} = OptionParser.parse!(args, strict: [dest: :string, compile: :boolean])
 
     case rest do
       [] -> Mix.raise("usage: mix bloccs.compile <network.bloccs> [--dest <dir>] [--no-compile]")

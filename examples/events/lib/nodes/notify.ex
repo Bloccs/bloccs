@@ -17,11 +17,14 @@ defmodule Events.Nodes.Notify do
   @spec execute(map(), Bloccs.Context.t()) :: {:emit, atom(), map()}
   def execute(event, ctx) do
     status =
-      case HTTP.post(ctx.effects.http, @hook_url, %{id: event.id, type: event.type}) do
+      case HTTP.post(ctx.effects.http, @hook_url, %{
+             id: Map.fetch!(event, :id),
+             type: Map.fetch!(event, :type)
+           }) do
         {:ok, _} -> "sent"
         {:error, _} -> "failed"
       end
 
-    {:emit, :notified, %{id: event.id, status: status}}
+    {:emit, :notified, %{id: Map.fetch!(event, :id), status: status}}
   end
 end

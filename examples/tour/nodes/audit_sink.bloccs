@@ -17,3 +17,11 @@ logged = { schema = "Receipt@1" }
 [contract]
 pure_core    = "Tour.Nodes.AuditSink.transform/2"
 effect_shell = "Tour.Nodes.AuditSink.execute/2"
+
+[schemas."Audit@1"]
+id = "string"
+note = "string"
+
+[schemas."Receipt@1"]
+id = "string"
+outcome = "string"

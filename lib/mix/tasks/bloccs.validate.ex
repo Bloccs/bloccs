@@ -27,7 +27,7 @@ defmodule Mix.Tasks.Bloccs.Validate do
 
   @impl Mix.Task
   def run(args) do
-    {opts, rest, _} = OptionParser.parse(args, strict: [compile: :boolean])
+    {opts, rest} = OptionParser.parse!(args, strict: [compile: :boolean])
 
     case rest do
       [] -> Mix.raise("usage: mix bloccs.validate <path> [--no-compile]")
@@ -50,7 +50,7 @@ defmodule Mix.Tasks.Bloccs.Validate do
   defp then_check(error, _manifest, _opts), do: error
 
   defp network?(path) do
-    File.read!(path) =~ ~r/^\s*\[\s*network\s*\]/m
+    match?({:network, _}, Parser.classify_manifest(path))
   end
 
   defp validate_node(path, opts) do

@@ -68,6 +68,15 @@ defmodule Bloccs.Schema do
     schema = %__MODULE__{name: name, version: version, fields: fields}
     id = format_id(name, version)
 
+    _ = parse_id!(id)
+
+    unless Keyword.keyword?(fields) and
+             length(Keyword.keys(fields)) == length(Enum.uniq(Keyword.keys(fields))) and
+             Enum.all?(fields, fn {_, type} -> valid_type?(type) end),
+           do: raise(ArgumentError, "invalid schema fields")
+
+    if cyclic?(id, %{id => fields}), do: raise(ArgumentError, "unsatisfiable schema cycle")
+
     case lookup(id) do
       {:ok, ^schema} ->
         :ok
@@ -110,7 +119,10 @@ defmodule Bloccs.Schema do
   """
   @spec validate(String.t(), map()) :: :ok | {:error, [String.t()]}
   def validate(id, payload) when is_binary(id) and is_map(payload) do
-    validate_fields(fetch!(id).fields, payload, &registry_fields/1)
+    case lookup(id) do
+      {:ok, s} -> validate_fields(s.fields, payload, &registry_fields/1)
+      :error -> {:error, ["unknown schema #{id}"]}
+    end
   end
 
   @typedoc "Resolves a schema id named as a field type to its fields."
@@ -141,6 +153,9 @@ defmodule Bloccs.Schema do
   """
   @spec parse_id!(String.t()) :: {String.t(), pos_integer()}
   def parse_id!(id) when is_binary(id) do
+    unless valid_id?(id),
+      do: raise(ArgumentError, "invalid schema id #{inspect(id)} (expected Name@N)")
+
     case String.split(id, "@", parts: 2) do
       [name, version] when name != "" ->
         case Integer.parse(version) do
@@ -185,7 +200,32 @@ defmodule Bloccs.Schema do
     :persistent_term.put({@registry_key, id}, schema)
   end
 
+  def valid_id?(id), do: is_binary(id) and Regex.match?(~r/\A[A-Z][A-Za-z0-9_]*@[1-9]\d*\z/, id)
+  defp valid_type?({:list, t}), do: valid_type?(t)
+  defp valid_type?(t), do: t in [:atom, :map, :integer, :string, :float, :boolean] or valid_id?(t)
+
+  def cyclic?(id, schemas, seen \\ MapSet.new()) do
+    fields =
+      Map.get_lazy(schemas, id, fn ->
+        case registry_fields(id) do
+          {:ok, f} -> f
+          :error -> []
+        end
+      end)
+
+    MapSet.member?(seen, id) or
+      Enum.any?(fields, fn {_, t} ->
+        is_binary(t) and cyclic?(t, schemas, MapSet.put(seen, id))
+      end)
+  end
+
   defp validate_field({name, type}, payload, resolver) do
+    if Map.has_key?(payload, name) and Map.has_key?(payload, to_string(name)),
+      do: ["duplicate field #{name}"],
+      else: validate_value(name, type, payload, resolver)
+  end
+
+  defp validate_value(name, type, payload, resolver) do
     case Map.fetch(payload, name) do
       :error ->
         case Map.fetch(payload, to_string(name)) do
@@ -200,10 +240,10 @@ defmodule Bloccs.Schema do
 
   defp check_type(_name, :string, v, _) when is_binary(v), do: []
   defp check_type(_name, :integer, v, _) when is_integer(v), do: []
-  defp check_type(_name, :float, v, _) when is_float(v), do: []
+  defp check_type(_name, :float, v, _) when is_number(v), do: []
   defp check_type(_name, :boolean, v, _) when is_boolean(v), do: []
-  defp check_type(_name, :atom, v, _) when is_atom(v), do: []
-  defp check_type(_name, :map, v, _) when is_map(v), do: []
+  defp check_type(_name, :atom, v, _) when is_atom(v) and v not in [nil, true, false], do: []
+  defp check_type(_name, :map, v, _) when is_map(v) and not is_struct(v), do: []
 
   defp check_type(name, {:list, inner}, v, resolver) when is_list(v) do
     v
@@ -218,10 +258,10 @@ defmodule Bloccs.Schema do
 
   defp check_type(name, ref, v, resolver) when is_binary(ref) do
     case resolver.(ref) do
-      {:ok, fields} when is_map(v) ->
+      {:ok, fields} when is_map(v) and not is_struct(v) ->
         case validate_fields(fields, v, resolver) do
           :ok -> []
-          {:error, errs} -> Enum.map(errs, &"#{ref}.#{&1}")
+          {:error, errs} -> Enum.map(errs, &"#{name}.#{ref}.#{&1}")
         end
 
       {:ok, _} ->

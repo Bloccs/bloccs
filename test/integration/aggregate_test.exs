@@ -85,7 +85,7 @@ defmodule Bloccs.Integration.AggregateTest do
     [src_path] = Path.wildcard("_build/#{Mix.env()}/bloccs_generated/aggregate/nodes/rollup.ex")
     src = File.read!(src_path)
 
-    assert src =~ "batchers: [default: [batch_size: 3, batch_timeout: 200]]"
+    assert src =~ "batchers: [default: [concurrency: 1, batch_size: 3, batch_timeout: 200]]"
     assert src =~ "def handle_batch(_, messages, _, _) do"
     assert src =~ "Bloccs.Runtime.process_batch(messages, config())"
   end

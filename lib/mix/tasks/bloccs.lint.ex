@@ -7,7 +7,7 @@ defmodule Mix.Tasks.Bloccs.Lint do
   Compiles the project, then for every bloccs node module (one exporting
   `__bloccs_manifest__/0`) walks its `pure_core` / `effect_shell` **and the
   same-application helpers they call, transitively**, applying the capability
-  policy to every reachable call (`Bloccs.Lint.Transitive`).
+  policy to every reachable call (Bloccs.Lint.Transitive).
 
   The compile-time check in `use Bloccs.Node` only sees a node's own body and
   permits calls into same-app helpers without traversing them. This task closes
@@ -27,12 +27,13 @@ defmodule Mix.Tasks.Bloccs.Lint do
   """
 
   use Mix.Task
+  @recursive true
 
   alias Bloccs.Lint.Transitive
 
   @impl Mix.Task
   def run(argv) do
-    {opts, _, _} = OptionParser.parse(argv, strict: [app: :string])
+    {opts, _} = OptionParser.parse!(argv, strict: [app: :string])
     Mix.Task.run("compile")
     {:ok, _} = Application.ensure_all_started(:bloccs)
 

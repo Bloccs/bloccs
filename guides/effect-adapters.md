@@ -7,15 +7,15 @@ to whichever **backend** is bound. Swapping mock → real is a config change, no
 source edit.
 
 ```
-node effect-shell ──▶ Bloccs.Effects.HTTP.post/3   (facade: pure dispatch)
+node effect-shell ──▶ Bloccs.Effects.HTTP.post/3   (facade: checked dispatch)
                               │
-                              ▼  %mod{} = cap → mod.post(cap, …)
+                              ▼  verify handle → bound backend
                      Bloccs.Effects.HTTP.Mock   (tests)
                      Bloccs.Effects.HTTP.Req     (production)
                      <your module>               (custom)
 ```
 
-The four axes each have a facade + behaviour:
+The five axes have these facades and built-in backends.
 
 | Axis | Facade / behaviour | Built-in backends |
 |---|---|---|
@@ -23,6 +23,7 @@ The four axes each have a facade + behaviour:
 | DB | `Bloccs.Effects.DB` | `…DB.Mock`, `…DB.Ecto` |
 | Time | `Bloccs.Effects.Time` | `…Time.System` (real wall clock) |
 | Random | `Bloccs.Effects.Random` | `…Random.System` |
+| Log | `Bloccs.Effects.Log` | `…Log.Backend` |
 
 ## Selecting backends
 
@@ -68,9 +69,14 @@ backend (mirrors how `DB.Ecto` expects you to bring Ecto):
 
 # config
 config :bloccs, :effect_backends, http: Bloccs.Effects.HTTP.Req
-# optional: extra Req options (timeouts, retries, auth, a test adapter)
-config :bloccs, Bloccs.Effects.HTTP.Req, req_options: [retry: :transient]
+# optional: extra Req options (timeouts, auth, a test adapter)
+config :bloccs, Bloccs.Effects.HTTP.Req, req_options: [receive_timeout: 5000]
 ```
+
+Automatic retries are disabled. Socket requests pin a resolved address.
+Private destinations need an explicit adapter opt-in. A custom transport or
+test plug takes responsibility for its own connection policy. See the
+[migration guide](hardening.md) for headers, response limits and DB options.
 
 If `:req` isn't present, selecting `HTTP.Req` raises a clear error pointing here.
 

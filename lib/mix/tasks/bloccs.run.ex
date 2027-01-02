@@ -8,8 +8,7 @@ defmodule Mix.Tasks.Bloccs.Run do
   single JSON message into the named exposed input port (defaults to the
   first `[expose].in` entry, or the first port of the first node).
 
-  Without `--message`, the task starts the tree and runs an IEx-like wait
-  loop so you can poke at it from outside (use IEx attaches or test scripts).
+  Without `--message`, the task starts the tree and waits five seconds by default.
   """
 
   use Mix.Task
@@ -18,10 +17,12 @@ defmodule Mix.Tasks.Bloccs.Run do
 
   @impl Mix.Task
   def run(args) do
-    {opts, rest, _} =
-      OptionParser.parse(args,
+    {opts, rest} =
+      OptionParser.parse!(args,
         strict: [message: :string, port: :string, wait: :integer, trace: :string]
       )
+
+    Mix.Tasks.Bloccs.Intake.validate!(opts, rest)
 
     case rest do
       [] ->
@@ -36,10 +37,15 @@ defmodule Mix.Tasks.Bloccs.Run do
   end
 
   defp run_network(path, opts) do
-    {:ok, network} = Parser.parse_network(path)
-    :ok = Validator.validate_network(network)
+    network =
+      with {:ok, n} <- Parser.parse_network(path), :ok <- Validator.validate_network(n) do
+        n
+      else
+        {:error, issues} -> Mix.raise(Enum.map_join(issues, "\n", &"#{path}: #{&1.message}"))
+      end
+
     sup_module = load!(network)
-    {:ok, _pid} = sup_module.start_link([])
+    _ = unless Process.whereis(sup_module), do: {:ok, _} = sup_module.start_link([])
 
     Mix.shell().info([:green, "✓ ", :reset, "network `#{network.id}` running"])
     print_exposed(network)
@@ -80,18 +86,26 @@ defmodule Mix.Tasks.Bloccs.Run do
   defp feed_message(network, opts, json) do
     payload =
       case Jason.decode(json) do
-        {:ok, p} -> p
-        {:error, _} -> Mix.raise("--message must be valid JSON")
+        {:ok, p} when is_map(p) -> p
+        _ -> Mix.raise("--message must be a JSON object")
       end
 
     network_id = String.to_atom(network.id)
-    {node, port} = resolve_target_port(network, Keyword.get(opts, :port))
+    {node, port} = Mix.Tasks.Bloccs.Intake.resolve(network, opts[:port])
 
     rec = if opts[:trace], do: Trace.record(network_id)
 
-    _ = Producer.push(Router.producer_name(network_id, node, port), payload)
+    case Producer.push(Router.producer_name(network_id, node, port), payload, %{}, 5000) do
+      :ok -> :ok
+      err -> Mix.raise("could not admit message: #{inspect(err)}")
+    end
+
     Mix.shell().info("→ pushed message to #{node}.#{port}")
     Process.sleep(Keyword.get(opts, :wait, 2) * 1000)
+
+    Mix.shell().info(
+      "Observation window ended. Admission does not confirm downstream completion."
+    )
 
     if rec do
       :ok = Trace.dump(Trace.stop(rec), network_id, opts[:trace])
@@ -99,30 +113,11 @@ defmodule Mix.Tasks.Bloccs.Run do
     end
   end
 
-  defp resolve_target_port(network, nil) do
-    case network.expose.in do
-      empty when map_size(empty) == 0 ->
-        first_node = Enum.at(network.nodes, 0) |> elem(1)
-        first_port = Map.keys(first_node.manifest.ports_in) |> List.first()
-        {first_node.local_id, first_port}
-
-      ins ->
-        {_name, endpoint} = Enum.at(ins, 0)
-        endpoint
-    end
-  end
-
-  defp resolve_target_port(network, name) do
-    expose_atom = String.to_atom(name)
-
-    case Map.fetch(network.expose.in, expose_atom) do
-      {:ok, endpoint} -> endpoint
-      :error -> Mix.raise("no exposed input port `#{name}` in network #{network.id}")
-    end
-  end
-
   defp load!(network) do
-    case Compiler.compile_and_load(network) do
+    mod = Compiler.Network.supervisor_module(network)
+    result = if Process.whereis(mod), do: {:ok, mod}, else: Compiler.compile_and_load(network)
+
+    case result do
       {:ok, sup} ->
         sup
 

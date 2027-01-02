@@ -16,7 +16,7 @@ defmodule Bloccs.Retry do
   - `max` — maximum number of *retries* (attempt 0 is the original delivery, so
     `max = 3` means up to 4 total attempts)
   - `on` — list of failure-reason tags to retry; empty/absent means "retry any
-    transient failure"
+    transient failure" for nodes without effects. Effectful nodes require explicit safe tags.
   - `base_ms` — backoff base in ms (default #{100})
 
   Some failures are *permanent* — retrying cannot help — and are never retried
@@ -84,6 +84,8 @@ defmodule Bloccs.Retry do
   def permanent?({:unknown_port, _}), do: true
   def permanent?({:payload_not_map, _}), do: true
   def permanent?(%Bloccs.Effects.Denied{}), do: true
+  def permanent?({tag, _}) when tag in [:bad_emit, :bad_return, :unknown_outcome], do: true
+  def permanent?({:http_status, status, _}) when status in 400..499, do: true
   def permanent?(_), do: false
 
   @doc """

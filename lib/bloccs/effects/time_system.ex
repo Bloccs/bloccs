@@ -6,7 +6,8 @@ defmodule Bloccs.Effects.Time.System do
   defstruct mode: :wall_clock
 
   @impl true
-  def new(mode) when is_binary(mode), do: %__MODULE__{mode: String.to_atom(mode)}
+  def new("wall_clock"), do: %__MODULE__{}
+  def new(mode) when is_binary(mode), do: %__MODULE__{mode: mode}
   def new(_), do: %__MODULE__{}
 
   @impl true

@@ -27,7 +27,11 @@ defmodule Bloccs.Lint.Transitive do
   """
   @spec lint(module()) :: [violation()]
   def lint(node_module) do
-    manifest = node_module.__bloccs_manifest__()
+    lint(node_module, node_module.__bloccs_manifest__())
+  end
+
+  @doc false
+  def lint(node_module, manifest) do
     app = Application.get_application(node_module)
     lint_cfg = Map.get(manifest, :lint)
 
@@ -35,8 +39,12 @@ defmodule Bloccs.Lint.Transitive do
       {manifest.contract.pure_core, :pure_core},
       {manifest.contract.effect_shell, :effect_shell}
     ]
+    |> Enum.reject(fn {ref, _} -> is_nil(ref) or (lint_cfg != nil and not lint_cfg.enforce) end)
     |> Enum.flat_map(fn {ref, kind} ->
-      ctx = EffectLint.context(kind, node_module, app, lint_cfg)
+      ctx =
+        EffectLint.context(kind, node_module, app, lint_cfg)
+        |> Map.put(:axes, Bloccs.Manifest.Effects.declared(manifest.effects))
+
       bfs([{ref.module, ref.function, ref.arity}], MapSet.new(), ctx, [])
     end)
     |> Enum.uniq()

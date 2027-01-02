@@ -7,5 +7,6 @@ defmodule Tour.Nodes.AuditSink do
   def transform(entry, _ctx), do: {:ok, entry}
 
   @spec execute(map(), Bloccs.Context.t()) :: {:emit, atom(), map()}
-  def execute(entry, _ctx), do: {:emit, :logged, %{id: entry.id, outcome: "audited"}}
+  def execute(entry, _ctx),
+    do: {:emit, :logged, %{id: Map.fetch!(entry, :id), outcome: "audited"}}
 end

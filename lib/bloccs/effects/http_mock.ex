@@ -44,21 +44,24 @@ defmodule Bloccs.Effects.HTTP.Mock do
   @spec get(t(), String.t()) :: {:ok, map()} | {:error, term()}
   def get(%__MODULE__{} = cap, url), do: dispatch(cap, "GET", url, nil)
 
-  defp dispatch(%__MODULE__{allow: allow, methods: methods}, method, url, body) do
+  def request_with_headers(cap, method, url, body, headers),
+    do: dispatch(cap, String.upcase(to_string(method)), url, body, headers)
+
+  defp dispatch(%__MODULE__{allow: allow, methods: methods}, method, url, body, headers \\ []) do
     case Bloccs.Effects.HTTP.Allowlist.check(allow, methods, method, url) do
-      :ok -> run_stub(method, url, body)
+      :ok -> run_stub(method, url, body, headers)
       {:deny, detail} -> Effects.deny!(:http, detail)
     end
   end
 
-  defp run_stub(method, url, body) do
+  defp run_stub(method, url, body, headers) do
     case Agent.get(stubs_pid(), &Map.get(&1, {method, url})) do
       nil ->
         {:error, {:no_stub, method, url}}
 
       fun ->
         try do
-          {:ok, fun.(%{method: method, url: url, body: body})}
+          {:ok, fun.(%{method: method, url: url, body: body, headers: headers})}
         rescue
           e -> {:error, e}
         end

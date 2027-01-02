@@ -9,7 +9,7 @@ defmodule PriceWatch.Application do
 
     children = [
       PriceWatch.Repo,
-      {Bandit, plug: PriceWatch.StubAPI, port: port}
+      {Bandit, plug: PriceWatch.StubAPI, ip: {127, 0, 0, 1}, port: port}
     ]
 
     opts = [strategy: :one_for_one, name: PriceWatch.Supervisor]
@@ -17,6 +17,7 @@ defmodule PriceWatch.Application do
     with {:ok, sup} <- Supervisor.start_link(children, opts) do
       ensure_schema!()
       PriceWatch.Schemas.register()
+      {:ok, _} = Supervisor.start_child(sup, Bloccs.Compiled.PriceWatch.Supervisor)
       {:ok, sup}
     end
   end

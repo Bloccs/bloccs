@@ -91,13 +91,19 @@ How declared schemas are used:
   different fields.
 - **One shape per name.** In one network, every declaration of a name must have
   the same fields. `mix bloccs.validate` reports a difference and names the
-  files. A schema named as a field type must be declared in one of those files.
-- **Runtime.** A payload that enters a port is checked against the declared
+  files. A referenced shape can also come from the registry.
+- **Runtime.** A payload that enters or leaves a port is checked against the declared
   schema. A declared schema is used before a registered one of the same name.
 - **Extra fields.** Only declared fields are checked. A payload can carry more.
 - **Sharing.** A node manifest does not have to declare the schemas it names.
   Declare a schema once, in the network file or in the node that produces it,
   and the other nodes in the network use that declaration.
+
+### `[lint]` and replies
+
+Set `reply = true` in `[node]` to report validated output after successful dispatch admission. A prevented dispatch returns an error. Downstream completion is independent.
+
+Under `[lint]`, `effects = "off"` opts out of enforcement. `allow = ["Oban"]` permits a specific dependency. Both settings are visible in introspection. Neither grants runtime effect handles.
 
 ### `[effects]` — optional
 
@@ -109,6 +115,7 @@ An undeclared axis is refused at runtime; a declared one is allowlist-enforced.
 | `http` | `{ allow = [host, …], methods = [method, …] }` | outbound HTTP, restricted to those hosts + methods (re-checked on every redirect hop) |
 | `db` | `{ allow = [scope, …] }` | DB ops, each scope a `"table:action"` string |
 | `time` | `"wall_clock"` \| `"none"` | clock access |
+| `log` | string | level for `Bloccs.Effects.Log.write/2` (debug, info, warning, error) |
 | `random` | `"none"` \| `"pseudo"` \| `"crypto"` | randomness source (`"crypto"` draws from `:crypto.strong_rand_bytes/1`) |
 
 > Misdeclarations are **parse errors**, not silent denials: an unknown axis
@@ -125,15 +132,19 @@ time = "wall_clock"
 
 ### `[contract]` — required
 
+Supply at least one stage. Each reference must have arity two.
+
 | key | type | required | meaning |
 |---|---|---|---|
-| `pure_core` | string `"Mod.fun/arity"` | ✓ | pure-core function ref; must exist with that arity |
-| `effect_shell` | string `"Mod.fun/arity"` | ✓ | effect-shell function ref; must exist with that arity |
-| `timeout_ms` | positive integer | — | bounds each attempt; overrun fails the message with `:timeout` (retriable) |
+| `pure_core` | string `"Mod.fun/2"` | — | pure-core function ref; must exist with that arity |
+| `effect_shell` | string `"Mod.fun/2"` | — | effect-shell function ref; must exist with that arity |
+| `timeout_ms` | positive integer | — | bounds each attempt; effectful timeouts report an unknown outcome and do not replay |
 | `idempotency` | `{ key = "field" }` | — | dedup repeat deliveries by that payload field (atomic in-flight reservation) |
 | `retry` | inline table (below) | — | retry policy |
 
-**`retry` table:**
+**Retry policy**
+
+Effectful nodes need an explicit list of safe failure tags. An empty list permits no effectful retries. Timeouts and ambiguous effect failures are terminal even when listed.
 
 | key | type | required | meaning |
 |---|---|---|---|
@@ -151,7 +162,7 @@ pure_core    = "MyApp.Nodes.Enrich.transform/2"
 effect_shell = "MyApp.Nodes.Enrich.execute/2"
 timeout_ms   = 3000
 idempotency  = { key = "id" }
-retry        = { strategy = "exponential", max = 2, on = ["timeout"], base_ms = 50 }
+retry        = { strategy = "exponential", max = 2, on = ["temporarily_unavailable"], base_ms = 50 }
 ```
 
 ### `[batch]` — optional
@@ -170,7 +181,7 @@ like any node). The batch flushes when it reaches `size` messages or after
 
 At least one of `size` / `timeout_ms` must be set. A `[batch]` node may **not**
 also declare `[contract].retry`, `idempotency`, or `timeout_ms` — the batch path
-is at-least-once and does not run those per-message policies yet (the validator
+is best effort and does not run those per-message policies yet (the validator
 rejects the combination).
 
 ```toml
@@ -196,7 +207,7 @@ node may declare more than one in-port — each compiles to its own pipeline.)
 
 A `[join]` node may **not** also be a `[batch]` node, nor declare
 `[contract].retry` / `idempotency` / `timeout_ms` (the join path is
-at-least-once and does not run those per-message policies yet).
+best effort and does not run those per-message policies yet).
 
 ```toml
 [ports.in]
@@ -283,7 +294,7 @@ which case it is flattened in as a subgraph (namespaced ids like `pipe.up`).
 | key | type | required | meaning |
 |---|---|---|---|
 | `use` | string (path) | ✓ | node or network manifest to instantiate |
-| `config` | inline table | — | per-instance config overlay for parameterized nodes |
+| `config` | inline table | — | string-keyed table available as `ctx.config` |
 
 ```toml
 [nodes]
@@ -352,10 +363,8 @@ Supervisor config for the generated tree. Defaults: `one_for_one`, 3, 5.
 | key | type | meaning |
 |---|---|---|
 | `concurrency` | table `{ node = N, … }` | per-node Broadway processor concurrency |
-| `placement` | string | placement hint (captured; `"default"` today) |
 
 ```toml
 [deploy]
 concurrency = { enrich = 4, persist = 1 }
-placement   = "default"
 ```

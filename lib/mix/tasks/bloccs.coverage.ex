@@ -21,12 +21,14 @@ defmodule Mix.Tasks.Bloccs.Coverage do
   @impl Mix.Task
   def run([]), do: Mix.raise("usage: mix bloccs.coverage <network.bloccs> [--message <json>]")
 
-  def run([path | _] = args) do
-    {opts, _, _} =
-      OptionParser.parse(args,
+  def run(args) do
+    {opts, rest} =
+      OptionParser.parse!(args,
         strict: [message: :string, trace: :string, port: :string, wait: :integer]
       )
 
+    Mix.Tasks.Bloccs.Intake.validate!(opts, rest)
+    path = List.first(rest) || Mix.raise("missing network path")
     {:ok, _} = Application.ensure_all_started(:bloccs)
 
     with {:ok, network} <- Parser.parse_network(path),
@@ -36,7 +38,7 @@ defmodule Mix.Tasks.Bloccs.Coverage do
       Mix.shell().info(Coverage.render(network, report))
     else
       {:error, errs} ->
-        Enum.each(errs, &Mix.shell().error("  - #{inspect(&1)}"))
+        Enum.each(errs, &Mix.shell().error("#{path}: #{&1.message}"))
         exit({:shutdown, 1})
     end
   end
@@ -62,45 +64,33 @@ defmodule Mix.Tasks.Bloccs.Coverage do
   defp reached_from_live_run(network, json, opts) do
     payload =
       case Jason.decode(json) do
-        {:ok, p} -> p
-        {:error, _} -> Mix.raise("--message must be valid JSON")
+        {:ok, p} when is_map(p) -> p
+        _ -> Mix.raise("--message must be a JSON object")
       end
 
     Mix.Task.run("app.start")
     sup = load!(network)
-    {:ok, _} = sup.start_link([])
+    _ = unless Process.whereis(sup), do: {:ok, _} = sup.start_link([])
 
     network_id = String.to_atom(network.id)
     rec = Trace.record(network_id)
 
-    {node, port} = resolve_intake(network, Keyword.get(opts, :port))
-    _ = Producer.push(Router.producer_name(network_id, node, port), payload)
+    {node, port} = Mix.Tasks.Bloccs.Intake.resolve(network, opts[:port])
+
+    case Producer.push(Router.producer_name(network_id, node, port), payload, %{}, 5000) do
+      :ok -> :ok
+      err -> Mix.raise("could not admit message: #{inspect(err)}")
+    end
 
     Process.sleep(Keyword.get(opts, :wait, 2) * 1000)
     Trace.reached(Trace.stop(rec))
   end
 
-  defp resolve_intake(network, nil) do
-    case network.expose.in do
-      empty when map_size(empty) == 0 ->
-        node = Enum.at(network.nodes, 0) |> elem(1)
-        {node.local_id, node.manifest.ports_in |> Map.keys() |> List.first()}
-
-      ins ->
-        {_name, endpoint} = Enum.at(ins, 0)
-        endpoint
-    end
-  end
-
-  defp resolve_intake(network, name) do
-    case Map.fetch(network.expose.in, String.to_atom(name)) do
-      {:ok, endpoint} -> endpoint
-      :error -> Mix.raise("no exposed input port `#{name}` in network #{network.id}")
-    end
-  end
-
   defp load!(network) do
-    case Compiler.compile_and_load(network) do
+    mod = Compiler.Network.supervisor_module(network)
+    result = if Process.whereis(mod), do: {:ok, mod}, else: Compiler.compile_and_load(network)
+
+    case result do
       {:ok, sup} ->
         sup
 

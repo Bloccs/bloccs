@@ -7,8 +7,8 @@ defmodule Bloccs.Validator do
 
   Checks for a node:
 
-  - effects use only known capabilities (http, db, time, random)
-  - port schemas resolve in `Bloccs.Schema` (deferred until M5 with `:require_schemas`)
+  - effects use only known capabilities (http, db, time, random, log)
+  - port schemas resolve in `Bloccs.Schema` or the network manifest
   - `pure_core` / `effect_shell` MFAs are well-formed
   - retry/timeout/idempotency keys are well-typed
 
@@ -34,7 +34,7 @@ defmodule Bloccs.Validator do
     Port
   }
 
-  @known_effects [:http, :db, :time, :random]
+  @known_effects [:http, :db, :time, :random, :log]
 
   defmodule Issue do
     @moduledoc "A structured validation diagnostic."
@@ -53,8 +53,8 @@ defmodule Bloccs.Validator do
 
   @doc """
   Validate a parsed node manifest. By default the function existence is NOT
-  checked (that's the macro's job at compile time). Pass `:require_schemas`
-  if you want every port schema to be required-registered.
+  checked (that's the macro's job at compile time). Network validation resolves schemas by default.
+  The node macro defers that check until the network is available.
   """
   @spec validate_node(Node.t(), keyword()) :: :ok | {:error, [Issue.t()]}
   def validate_node(%Node{} = node, opts \\ []) do
@@ -97,7 +97,8 @@ defmodule Bloccs.Validator do
         check_edges(network),
         check_acyclic(network),
         check_expose(network),
-        check_supervision(network)
+        check_supervision(network),
+        generation_issues(network)
       ])
 
     ok_or_errors(issues)
@@ -165,8 +166,10 @@ defmodule Bloccs.Validator do
     ]
   end
 
+  defp check_mfa_shape(nil, _, _), do: []
+
   defp check_mfa_shape(%{module: m, function: f, arity: a}, _label, _path)
-       when is_atom(m) and is_atom(f) and is_integer(a),
+       when is_atom(m) and is_atom(f) and a == 2,
        do: []
 
   defp check_mfa_shape(other, label, path),
@@ -180,9 +183,15 @@ defmodule Bloccs.Validator do
 
   defp check_retry(nil, _path), do: []
 
-  defp check_retry(%{strategy: s, max: m, on: on}, _path)
-       when is_binary(s) and is_integer(m) and m >= 0 and is_list(on),
-       do: []
+  defp check_retry(%{strategy: s, max: m, on: on} = retry, path)
+       when s in ["constant", "linear", "exponential"] and is_integer(m) and m >= 0 and
+              is_list(on) do
+    base = retry[:base_ms]
+
+    if Enum.all?(on, &is_binary/1) and (is_nil(base) or (is_integer(base) and base >= 0)),
+      do: [],
+      else: [%Issue{file: path, scope: "[contract].retry", message: "invalid on or base_ms"}]
+  end
 
   defp check_retry(other, path),
     do: [
@@ -414,7 +423,7 @@ defmodule Bloccs.Validator do
   end
 
   defp check_ports(%Node{ports_in: i, ports_out: o, path: path} = node, opts) do
-    require_schemas? = Keyword.get(opts, :require_schemas, false)
+    require_schemas? = Keyword.get(opts, :require_schemas, true)
     # A schema a manifest declares counts as known. For a node checked alone
     # that is its own `[schemas]`; inside a network it is the network's set.
     declared = Keyword.get(opts, :declared_schemas, node.schemas)
@@ -429,7 +438,16 @@ defmodule Bloccs.Validator do
         check_one_port(p, "[ports.out]", path, require_schemas?, declared)
       end)
 
-    in_issues ++ out_issues ++ check_single_input(node)
+    buffers =
+      for {name, p} <- i,
+          p.buffer != nil and not (is_integer(p.buffer) and p.buffer > 0),
+          do: %Issue{
+            file: path,
+            scope: "[ports.in].#{name}",
+            message: "expected a positive buffer"
+          }
+
+    buffers ++ in_issues ++ out_issues ++ check_single_input(node)
   end
 
   # A node compiles one producer per in-port. A plain node is limited to a single
@@ -455,12 +473,27 @@ defmodule Bloccs.Validator do
 
   defp check_single_input(%Node{}), do: []
 
-  defp check_one_port(%Port{schema: schema, name: name}, section, path, require?, declared) do
+  defp check_one_port(%Port{schema: schema, name: name} = port, section, path, require?, declared) do
     cond do
       not is_binary(schema) ->
         [%Issue{file: path, scope: "#{section}.#{name}", message: "schema must be a string"}]
 
-      not Regex.match?(~r/^[A-Z][A-Za-z0-9_]*@\d+$/, schema) ->
+      # A type variable (`$T`). An in-port must bound it with `requires`; an
+      # out-port just repeats it. It is bound per use, when the node is wired.
+      Regex.match?(~r/^\$[A-Z][A-Za-z0-9_]*$/, schema) ->
+        if section == "[ports.in]" and not is_binary(port.requires) do
+          [
+            %Issue{
+              file: path,
+              scope: "#{section}.#{name}",
+              message: "generic port #{schema} needs `requires = \"Name@N\"`"
+            }
+          ]
+        else
+          []
+        end
+
+      not Bloccs.Schema.valid_id?(schema) ->
         [
           %Issue{
             file: path,
@@ -481,6 +514,59 @@ defmodule Bloccs.Validator do
       true ->
         []
     end
+  end
+
+  @doc false
+  def generation_issues(network) do
+    valid = fn name -> Regex.match?(~r/\A[a-z][a-z0-9_]*\z/, to_string(name)) end
+    sup = network.supervision
+    conc = Map.get(network.deploy, :concurrency, %{})
+
+    ids_ok =
+      is_binary(network.id) and valid.(network.id) and
+        Enum.all?(network.nodes, fn {key, nn} ->
+          key == nn.local_id and Enum.all?(String.split(to_string(key), "."), valid) and
+            Enum.all?(Map.keys(nn.manifest.ports_in), valid)
+        end)
+
+    links = for e <- network.edges, dest <- e.to, do: {e.from, dest}
+
+    reason =
+      cond do
+        not ids_ok ->
+          "invalid network, node or input identifier"
+
+        not (is_integer(sup.max_restarts) and sup.max_restarts >= 0 and
+               is_integer(sup.max_seconds) and sup.max_seconds > 0) ->
+          "invalid restart limits"
+
+        Enum.any?(conc, fn {k, v} ->
+          not Map.has_key?(network.nodes, k) or not is_integer(v) or v <= 0
+        end) ->
+          "unknown node or invalid concurrency"
+
+        Enum.uniq(links) != links ->
+          "duplicate edge"
+
+        true ->
+          modules = [
+            Bloccs.Compiler.Network.supervisor_module(network)
+            | Enum.flat_map(network.nodes, fn {_, nn} ->
+                Bloccs.Compiler.Node.pipeline_modules(network, nn)
+              end)
+          ]
+
+          files =
+            Enum.flat_map(network.nodes, fn {_, nn} -> Bloccs.Compiler.Node.filenames(nn) end)
+
+          cond do
+            Enum.uniq(modules) != modules -> "generated module collision"
+            Enum.uniq(files) != files -> "generated file collision"
+            true -> nil
+          end
+      end
+
+    if reason, do: [%Issue{file: network.path, scope: "[network]", message: reason}], else: []
   end
 
   # ---------- network checks ----------
@@ -508,7 +594,17 @@ defmodule Bloccs.Validator do
         }
       end
 
-    conflicts ++ dangling
+    cycles =
+      for id <- Map.keys(declared),
+          Bloccs.Schema.cyclic?(id, declared),
+          do: %Issue{file: path, scope: "[schemas].#{id}", message: "unsatisfiable schema cycle"}
+
+    unresolved =
+      for {node, nn} <- network.nodes,
+          {port, %{schema: "$" <> _}} <- nn.manifest.ports_out,
+          do: %Issue{file: path, scope: "[nodes].#{node}.#{port}", message: "unbound output type"}
+
+    conflicts ++ dangling ++ cycles ++ unresolved
   end
 
   defp check_edges(%Network{nodes: nodes, edges: edges, path: path}) do
@@ -601,7 +697,7 @@ defmodule Bloccs.Validator do
             file: path,
             scope: "[[edges]]",
             message:
-              "network contains a cycle (v0.1 = DAG-only): " <>
+              "network contains a cycle: " <>
                 Enum.join(path_nodes, " → ")
           }
         ]

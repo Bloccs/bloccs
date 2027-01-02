@@ -32,7 +32,7 @@ otherwise hand-wire to be declared and checked:
   network that wires mismatched schemas *before* it runs. Hand-wired Broadway has
   no contract between pipelines.
 - **Effects as capabilities.** Each node declares the HTTP hosts / DB scopes /
-  clock / randomness it may touch; undeclared use is refused at runtime and warned
+  clock / randomness it may touch; undeclared use is refused at runtime and checked
   at compile time. Broadway has no opinion on what a processor may do.
 - **Per-node policy in the manifest.** Retry, timeout, idempotency, and bounded
   back-pressure are declared, not re-implemented per pipeline.
@@ -44,6 +44,8 @@ If you have exactly one stage, that overhead isn't worth it. If you have a graph
 it is.
 
 ## Oban
+
+A shell that calls Oban directly needs `allow = ["Oban"]` under `[lint]`. Review that exception and each additional module it uses. The dashboard displays the exception.
 
 Different axis entirely. **Oban is a durable job queue** backed by your database:
 persistence across restarts, scheduling, cron, unique jobs, back-off. **bloccs is
@@ -64,7 +66,7 @@ may not depend on `Mailer`, and a reference from one to the other fails the buil
 It governs the *call graph*.
 
 bloccs governs *declared I/O*: a node lists the HTTP hosts, DB scopes, clock, and
-randomness it may touch, and undeclared use is refused at runtime (and warned at
+randomness it may touch, and undeclared use is refused at runtime (and checked at
 compile time). Those are different properties. "This code path can never reach a
 sender" is a module-dependency invariant — boundary's home turf, and you want it
 to fail the build. "This node may only `GET` from `enrichment.local`" is a

@@ -17,3 +17,11 @@ queued = { schema = "Receipt@1" }
 [contract]
 pure_core    = "Tour.Nodes.Review.transform/2"
 effect_shell = "Tour.Nodes.Review.execute/2"
+
+[schemas."Message@1"]
+id = "string"
+text = "string"
+
+[schemas."Receipt@1"]
+id = "string"
+outcome = "string"

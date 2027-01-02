@@ -33,6 +33,10 @@ Broadway/GenStage supervision tree.
   <img width="880" alt="The events example — a webhook processor: ingest → validate → enrich → route, fanning out to persist and notify, dead-lettering unknown event types" src="assets/events-hero.png">
 </p>
 
+## Upgrading to 0.14
+
+Declare schemas in TOML. The compiler checks embedded manifests, and the runtime validates emitted ports and payloads before delivery. The AST linter rejects undeclared effects. Run `mix bloccs.lint` for transitive BEAM checks. The dashboard flags lint exceptions. See the [migration guide](guides/hardening.md) for the new defaults and OTP release setup.
+
 ## Why bloccs?
 
 Plenty of backend work is a *graph of stages*: ingest → validate → enrich →
@@ -75,7 +79,7 @@ What you get that hand-wired Broadway pipelines don't:
   graph whose ports don't match is rejected at validation time, before it runs.
 - **Capability-scoped effects** — a node may only touch the world (HTTP / DB /
   Time / Random) through effects it declared; an undeclared host or axis is
-  refused at runtime and warned at compile time.
+  refused at runtime. Enforced lint also rejects undeclared axes.
 - **Reviewable output** — the compiler emits the Broadway/OTP supervision tree as
   real, debuggable `.ex` source you can read and `git diff` in a PR.
 - **The topology is a declared artifact** — a TOML manifest, not a supervisor
@@ -109,7 +113,7 @@ self-hosted dashboard that renders the topology and these telemetry signals live
 
 ```elixir
 def deps do
-  [{:bloccs, "~> 0.9"}]
+  [{:bloccs, "~> 0.14.0"}]
 end
 ```
 
@@ -207,21 +211,16 @@ http = { allow = ["dictionary.local"], methods = ["GET"] }
 Call anything else and the capability struct refuses it at runtime:
 
 ```
-# a host the node didn't allow:
-bloccs effect denied: :http — host of http://evil.example/leak
-                              not in declared allowlist ["dictionary.local"]
+# a host the node didn't allow
+bloccs effect denied: :http — destination not in declared allowlist
 
-# an effect axis the node never declared at all:
+# an undeclared effect axis
 bloccs effect denied: :http — axis not declared
 ```
 
-And `use Bloccs.Node` warns you at *compile* time the moment the effect shell
-reaches for an undeclared axis:
-
-```
-warning: bloccs: effect :http used in effect_shell but not declared in
-         [effects]. Declared: [].
-```
+With enforcement enabled, `use Bloccs.Node` raises a compile error for
+undeclared effect access. Run `mix bloccs.lint` to check compiled helpers.
+Review vetted exceptions and keep untrusted code outside the VM.
 
 The allowlist holds across redirects too: the real HTTP backend re-checks
 every 3xx hop's host and method before following it, so a declared host that
@@ -423,7 +422,7 @@ line by line.
 A graded ladder under [`examples/`](https://github.com/Bloccs/bloccs/tree/main/examples) — see [`examples/README.md`](https://github.com/Bloccs/bloccs/blob/main/examples/README.md):
 
 - [`examples/tour`](https://github.com/Bloccs/bloccs/tree/main/examples/tour) — core concepts one rung at a time
-  (`mix tour.hello` · `mix tour.pipeline` · `mix tour.branching`), mock effects,
+  (`mix tour.hello` · `mix tour.pipeline` · `mix tour.branching` · `mix tour.filter`), mock effects,
   zero setup.
 - [`examples/events`](https://github.com/Bloccs/bloccs/tree/main/examples/events) — the flagship: a webhook/event processor
   showing typed edges, HTTP + DB effects, retry, timeout, idempotency, branching,

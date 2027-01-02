@@ -17,3 +17,9 @@ reply = { schema = "Greeting@1" }
 [contract]
 pure_core    = "Tour.Nodes.Hello.transform/2"
 effect_shell = "Tour.Nodes.Hello.execute/2"
+
+[schemas."Greeting@1"]
+message = "string"
+
+[schemas."Name@1"]
+name = "string"

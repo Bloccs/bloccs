@@ -21,7 +21,7 @@ defmodule PriceWatch.Nodes.FetchQuote do
   end
 
   def execute(%{symbol: symbol, request_id: request_id}, ctx) do
-    url = "#{base_url()}/quote/#{symbol}"
+    url = "#{ctx.config["base_url"]}/quote/#{symbol}"
 
     case HTTP.get(ctx.effects.http, url) do
       {:ok, %{"price" => price}} when is_integer(price) ->
@@ -33,10 +33,5 @@ defmodule PriceWatch.Nodes.FetchQuote do
       {:error, reason} ->
         {:error, reason}
     end
-  end
-
-  defp base_url do
-    port = Application.get_env(:price_watch, :api_port, 4011)
-    "http://localhost:#{port}"
   end
 end

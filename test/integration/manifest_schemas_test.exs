@@ -132,7 +132,7 @@ defmodule Bloccs.Integration.ManifestSchemasTest do
     test "a payload is checked against the declared schema, at the node that names it" do
       push(%{@order | total: "49.00"})
 
-      assert_receive {:failed, :sink,
+      assert_receive {:failed, :source,
                       {:schema_mismatch, "MsOrder@1",
                        ["field total: expected :integer, got \"49.00\""]}},
                      2000
@@ -141,10 +141,10 @@ defmodule Bloccs.Integration.ManifestSchemasTest do
     test "a nested schema and a list type are checked" do
       push(%{@order | buyer: %{name: 7}, tags: ["new", 2]})
 
-      assert_receive {:failed, :sink, {:schema_mismatch, "MsOrder@1", reasons}}, 2000
+      assert_receive {:failed, :source, {:schema_mismatch, "MsOrder@1", reasons}}, 2000
 
       assert Enum.sort(reasons) == [
-               "MsCustomer@1.field name: expected :string, got 7",
+               "buyer.MsCustomer@1.field name: expected :string, got 7",
                "field tags[1]: expected :string, got 2"
              ]
     end

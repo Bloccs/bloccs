@@ -30,10 +30,11 @@ defmodule Bloccs.Effects do
             http: term(),
             db: term(),
             time: term(),
-            random: term()
+            random: term(),
+            log: term()
           }
 
-    defstruct http: nil, db: nil, time: nil, random: nil
+    defstruct http: nil, db: nil, time: nil, random: nil, log: nil
   end
 
   @doc """
@@ -54,6 +55,8 @@ defmodule Bloccs.Effects do
   """
   @spec bind(Node.t(), keyword()) :: Capabilities.t()
   def bind(%Node{effects: e}, opts \\ []) do
+    clear()
+
     backends =
       default_backends()
       |> Keyword.merge(configured_backends())
@@ -63,7 +66,8 @@ defmodule Bloccs.Effects do
       http: build_axis(:http, e.http, backends),
       db: build_axis(:db, e.db, backends),
       time: build_axis(:time, e.time, backends),
-      random: build_axis(:random, e.random, backends)
+      random: build_axis(:random, e.random, backends),
+      log: build_axis(:log, e.log, backends)
     }
   end
 
@@ -72,7 +76,8 @@ defmodule Bloccs.Effects do
       http: Bloccs.Effects.HTTP.Mock,
       db: Bloccs.Effects.DB.Mock,
       time: Bloccs.Effects.Time.System,
-      random: Bloccs.Effects.Random.System
+      random: Bloccs.Effects.Random.System,
+      log: Bloccs.Effects.Log.Backend
     ]
   end
 
@@ -82,7 +87,35 @@ defmodule Bloccs.Effects do
 
   defp build_axis(_axis, nil, _), do: Bloccs.Effects.Denied.Stub.new(:undeclared)
   defp build_axis(_axis, "none", _), do: Bloccs.Effects.Denied.Stub.new(:none)
-  defp build_axis(axis, declared, backends), do: Keyword.fetch!(backends, axis).new(declared)
+
+  defp build_axis(axis, declared, backends) do
+    backend = Keyword.fetch!(backends, axis)
+    cap = backend.new(declared)
+    token = make_ref()
+    Process.put({__MODULE__, axis}, {token, backend, cap})
+    Map.put(cap, :__bloccs_token__, token)
+  end
+
+  @doc false
+  def dispatch(axis, cap, fun, args) do
+    case Process.get({__MODULE__, axis}) do
+      {token, backend, value} when is_reference(token) ->
+        if cap === Map.put(value, :__bloccs_token__, token) do
+          apply(backend, fun, [cap | args])
+        else
+          deny!(axis, "invalid or stale capability")
+        end
+
+      _ ->
+        deny!(axis, "axis not declared")
+    end
+  end
+
+  @doc false
+  def clear do
+    for axis <- [:http, :db, :time, :random, :log], do: Process.delete({__MODULE__, axis})
+    :ok
+  end
 
   @doc "Raise `Bloccs.Effects.Denied` with a useful message."
   @spec deny!(atom(), String.t()) :: no_return()
